@@ -60,8 +60,11 @@ private struct WindowSection: View {
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     Capsule().fill(.quaternary)
-                    Capsule().fill(tint(Display.level(remaining: remaining)))
-                        .frame(width: geometry.size.width * Display.remainingFraction(window, now: now))
+                    // 色はメニューバーのバーと同じ（残量50%以上は緑，25%以上は黄，それ未満は赤）
+                    if let color = Display.gaugeColor(remaining: remaining) {
+                        Capsule().fill(Color(nsColor: GaugePalette.fill(color)))
+                            .frame(width: Display.gaugeFillWidth(remaining: remaining, width: geometry.size.width))
+                    }
                 }
             }
             .frame(height: 6)
@@ -78,14 +81,6 @@ private struct WindowSection: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
-        }
-    }
-
-    private func tint(_ level: Level) -> Color {
-        switch level {
-        case .normal: .accentColor
-        case .warning: .yellow
-        case .critical: .red
         }
     }
 }

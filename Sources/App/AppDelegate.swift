@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let notifier = LowNotifier()
     private var watcher: DispatchSourceFileSystemObject?
     private var timer: Timer?
+    private var appearanceObservation: NSKeyValueObservation?
 
     // 問い合わせ（仕様書 6.5）
     /// 走査または問い合わせの最中か（同時に2つ走らせない）
@@ -47,6 +48,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         // ⌘ドラッグで動かした位置を macOS が記憶できるよう，名前を固定する
         statusItem.autosaveName = "zanryo"
+        statusItem.button?.imagePosition = .imageOnly
+        // メニューバーの外観（ライト／ダーク，壁紙による明暗）が変わったら描き直す
+        appearanceObservation = statusItem.button?.observe(\.effectiveAppearance) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.updateMenuBar() }
+        }
 
         let menu = NSMenu()
         menu.delegate = self
@@ -87,7 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             model.state.apply(snapshot)
         }
         model.now = Date().timeIntervalSince1970
-        statusItem.button?.attributedTitle = menuBarTitle()
+        updateMenuBar()
         panelHost.frame.size = panelHost.fittingSize
         notifier.check(state: model.state, now: model.now)
     }
@@ -139,22 +145,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notifier.requestAuthorization { [weak self] in self?.refresh() }
     }
 
-    private func menuBarTitle() -> NSAttributedString {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
-        let title = NSMutableAttributedString()
-        for segment in Display.menuBarSegments(model.state, now: model.now) {
-            if title.length > 0 {
-                title.append(NSAttributedString(string: " ", attributes: [.font: font]))
-            }
-            var attributes: [NSAttributedString.Key: Any] = [.font: font]
-            switch segment.level {
-            case .normal: break  // 色を指定せず，メニューバーの標準の色に任せる
-            case .warning: attributes[.foregroundColor] = NSColor.systemYellow
-            case .critical: attributes[.foregroundColor] = NSColor.systemRed
-            }
-            title.append(NSAttributedString(string: segment.text, attributes: attributes))
-        }
-        return title
+    /// メニューバーの画像（文字の後ろに残量バー）を作り直す．
+    private func updateMenuBar() {
+        guard let button = statusItem.button else { return }
+        let segments = Display.menuBarSegments(model.state, now: model.now)
+        let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        button.image = GaugeImage.make(segments: segments, dark: dark)
+        button.setAccessibilityLabel(segments.map(\.text).joined(separator: " "))
     }
 
     /// ディレクトリを監視する．latest.json は mv で置き換えられるため，ファイルではなくディレクトリを見る．

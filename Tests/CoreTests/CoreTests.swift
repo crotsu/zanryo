@@ -88,23 +88,74 @@ private func window(_ used: Double, _ resetsIn: Double) -> RateWindow {
         let state = UsageState(fiveHour: window(24, 3600), sevenDay: window(41, 3 * 86400))
         #expect(Display.menuBarSegments(state, now: now).map(\.text).joined(separator: " ") == "5h 76% 週 59%")
         #expect(Display.menuBarSegments(UsageState(), now: now).map(\.text) == ["5h --", "週 --"])
-        // 色は枠ごとに付く
+        #expect(Display.menuBarSegments(state, now: now).map(\.label) == ["5h", "週"])
+        #expect(Display.menuBarSegments(state, now: now).map(\.value) == ["76%", "59%"])
+        // 色と塗る割合は枠ごとに決まる
         let mixed = UsageState(fiveHour: window(90, 3600), sevenDay: window(60, 3 * 86400))
-        #expect(Display.menuBarSegments(mixed, now: now).map(\.level) == [.critical, .warning])
+        #expect(Display.menuBarSegments(mixed, now: now).map(\.color) == [.red, .yellow])
+        #expect(Display.menuBarSegments(mixed, now: now).map(\.fillFraction) == [0.1, 0.4])
+    }
+
+    @Test func メニューバーの値なしとリセット済み() {
+        // 値が無い枠はバーなし
+        let empty = Display.menuBarSegments(UsageState(), now: now)
+        #expect(empty.map(\.color) == [nil, nil])
+        #expect(empty.map(\.fillFraction) == [0, 0])
+        // リセット済みの枠は残量100%として緑の全幅
+        let reset = Display.menuBarSegments(
+            UsageState(fiveHour: window(90, -1), sevenDay: window(100, 0)), now: now)
+        #expect(reset.map(\.value) == ["100%", "100%"])
+        #expect(reset.map(\.color) == [.green, .green])
+        #expect(reset.map(\.fillFraction) == [1, 1])
     }
 }
 
-// MARK: 色のしきい値
+// MARK: 残量バー（仕様書 7.1）
 
-@Suite struct LevelTests {
-    @Test func 残量20以下は赤_50以下は黄() {
-        #expect(Display.level(remaining: 0) == .critical)
-        #expect(Display.level(remaining: 20) == .critical)
-        #expect(Display.level(remaining: 21) == .warning)
-        #expect(Display.level(remaining: 50) == .warning)
-        #expect(Display.level(remaining: 51) == .normal)
-        #expect(Display.level(remaining: 100) == .normal)
-        #expect(Display.level(remaining: nil) == .normal)
+@Suite struct GaugeTests {
+    @Test func 残量50以上は緑_25以上は黄_それ未満は赤() {
+        #expect(Display.gaugeColor(remaining: 100) == .green)
+        #expect(Display.gaugeColor(remaining: 51) == .green)
+        #expect(Display.gaugeColor(remaining: 50) == .green)
+        #expect(Display.gaugeColor(remaining: 49) == .yellow)
+        #expect(Display.gaugeColor(remaining: 26) == .yellow)
+        #expect(Display.gaugeColor(remaining: 25) == .yellow)
+        #expect(Display.gaugeColor(remaining: 24) == .red)
+        #expect(Display.gaugeColor(remaining: 1) == .red)
+        #expect(Display.gaugeColor(remaining: 0) == .red)
+    }
+
+    @Test func 値が無い枠は色なし() {
+        #expect(Display.gaugeColor(remaining: nil) == nil)
+    }
+
+    @Test func 塗る割合は残量の割合() {
+        #expect(Display.gaugeFraction(remaining: 100) == 1)
+        #expect(Display.gaugeFraction(remaining: 51) == 0.51)
+        #expect(Display.gaugeFraction(remaining: 25) == 0.25)
+        #expect(Display.gaugeFraction(remaining: 0) == 0)
+        #expect(Display.gaugeFraction(remaining: nil) == 0)
+        // 範囲外は 0〜1 に収める
+        #expect(Display.gaugeFraction(remaining: 120) == 1)
+        #expect(Display.gaugeFraction(remaining: -5) == 0)
+    }
+
+    @Test func 塗る幅は区画の幅に割合を掛けた値() {
+        #expect(Display.gaugeFillWidth(remaining: 100, width: 40) == 40)
+        #expect(Display.gaugeFillWidth(remaining: 50, width: 40) == 20)
+        #expect(Display.gaugeFillWidth(remaining: 25, width: 40) == 10)
+        #expect(abs(Display.gaugeFillWidth(remaining: 51, width: 40) - 20.4) < 1e-9)
+        #expect(Display.gaugeFillWidth(remaining: 0, width: 40) == 0)
+        #expect(Display.gaugeFillWidth(remaining: nil, width: 40) == 0)
+        #expect(Display.gaugeFillWidth(remaining: 50, width: 0) == 0)
+        #expect(Display.gaugeFillWidth(remaining: 50, width: -3) == 0)
+    }
+
+    @Test func リセット済みの枠は緑の全幅() {
+        let remaining = Display.remainingPercent(window(90, -1), now: now)
+        #expect(remaining == 100)
+        #expect(Display.gaugeColor(remaining: remaining) == .green)
+        #expect(Display.gaugeFillWidth(remaining: remaining, width: 40) == 40)
     }
 }
 
@@ -257,9 +308,10 @@ private func window(_ used: Double, _ resetsIn: Double) -> RateWindow {
             now: now, enabled: enabled, notified: notified)
     }
 
-    @Test func しきい値は赤色のしきい値と同じ() {
-        #expect(LowNotice.threshold == Display.criticalThreshold)
+    @Test func しきい値は20でバーの色のしきい値とは独立している() {
         #expect(LowNotice.threshold == 20)
+        // 通知のしきい値では，バーはすでに赤（25%未満）になっている
+        #expect(Display.gaugeColor(remaining: LowNotice.threshold) == .red)
     }
 
     @Test func 残量20パーセントで通知し21パーセントでは通知しない() {

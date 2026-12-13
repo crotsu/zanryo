@@ -1,10 +1,10 @@
 import Foundation
 
-/// 色の段階．
-public enum Level: Equatable, Sendable {
-    case normal    // 標準の色
-    case warning   // 黄
-    case critical  // 赤
+/// 残量バーの色．
+public enum GaugeColor: Equatable, Sendable {
+    case green   // 残量50%以上
+    case yellow  // 残量25%以上50%未満
+    case red     // 残量25%未満
 }
 
 /// 週の消費ペースの判定．
@@ -30,8 +30,19 @@ public struct Pace: Equatable, Sendable {
 
 /// メニューバーに出す1枠分の表示．
 public struct MenuBarSegment: Equatable, Sendable {
-    public var text: String
-    public var level: Level
+    /// 枠の名前（"5h"，"週"）
+    public var label: String
+    /// 残量の文字（"51%"，"--"）
+    public var value: String
+    /// 残量（整数%）．値が無い枠は nil
+    public var remaining: Int?
+
+    /// 読み上げなどに使う1行の文字列（例: "5h 51%"）
+    public var text: String { "\(label) \(value)" }
+    /// バーの色．値が無い枠は nil（バーなし）
+    public var color: GaugeColor? { Display.gaugeColor(remaining: remaining) }
+    /// バーを塗る割合 0〜1
+    public var fillFraction: Double { Display.gaugeFraction(remaining: remaining) }
 }
 
 public enum Display {
@@ -52,22 +63,30 @@ public enum Display {
         remaining.map { "\($0)%" } ?? "--"
     }
 
-    /// 残量 0〜1（バー用）．値が無い枠は 0．
-    public static func remainingFraction(_ window: RateWindow?, now: Double) -> Double {
-        Double(remainingPercent(window, now: now) ?? 0) / 100
+    // MARK: 残量バー
+
+    /// 緑にする残量（%）．これ以上は緑．
+    public static let greenThreshold = 50
+    /// 黄にする残量（%）．これ以上で緑の基準に届かなければ黄，これ未満は赤．
+    public static let yellowThreshold = 25
+
+    /// バーの色．残量50%以上は緑，25%以上は黄，それ未満は赤．値が無い枠は nil（バーなし）．
+    public static func gaugeColor(remaining: Int?) -> GaugeColor? {
+        guard let remaining else { return nil }
+        if remaining >= greenThreshold { return .green }
+        if remaining >= yellowThreshold { return .yellow }
+        return .red
     }
 
-    /// 赤にする残量（%）．通知のしきい値にも使う．
-    public static let criticalThreshold = 20
-    /// 黄にする残量（%）
-    public static let warningThreshold = 50
+    /// バーを塗る割合 0〜1．値が無い枠は 0．
+    public static func gaugeFraction(remaining: Int?) -> Double {
+        guard let remaining else { return 0 }
+        return Double(min(max(remaining, 0), 100)) / 100
+    }
 
-    /// 色の段階．残量20%以下は赤，50%以下は黄．
-    public static func level(remaining: Int?) -> Level {
-        guard let remaining else { return .normal }
-        if remaining <= criticalThreshold { return .critical }
-        if remaining <= warningThreshold { return .warning }
-        return .normal
+    /// バーを塗る幅．区画の幅 `width` のうち，左端から残量の割合だけ塗る．
+    public static func gaugeFillWidth(remaining: Int?, width: Double) -> Double {
+        max(width, 0) * gaugeFraction(remaining: remaining)
     }
 
     // MARK: メニューバー
@@ -75,7 +94,7 @@ public enum Display {
     public static func menuBarSegments(_ state: UsageState, now: Double) -> [MenuBarSegment] {
         [("5h", state.fiveHour), ("週", state.sevenDay)].map { label, window in
             let remaining = remainingPercent(window, now: now)
-            return MenuBarSegment(text: "\(label) \(percentText(remaining))", level: level(remaining: remaining))
+            return MenuBarSegment(label: label, value: percentText(remaining), remaining: remaining)
         }
     }
 

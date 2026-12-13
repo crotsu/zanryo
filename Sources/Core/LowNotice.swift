@@ -14,8 +14,8 @@ public struct LowNotice: Equatable, Sendable {
     public var title: String
     public var body: String
 
-    /// 通知するしきい値（残量%）．赤色のしきい値と同じ値を使う．
-    public static let threshold = Display.criticalThreshold
+    /// 通知するしきい値（残量%）．バーの色のしきい値とは独立している．
+    public static let threshold = 20
 
     /// いま出すべき通知を返す．
     /// - Parameters:
