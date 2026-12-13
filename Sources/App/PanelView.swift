@@ -9,28 +9,73 @@ struct PanelView: View {
         let state = model.state
         let now = model.now
         VStack(alignment: .leading, spacing: 12) {
+            // Codex の節があるときだけ，どちらの値かが分かるよう見出しを付ける
+            if model.codex != nil {
+                SectionHeading(title: "Claude Code")
+            }
             WindowSection(title: "5時間枠", window: state.fiveHour, now: now, resetText: Display.timeText)
             VStack(alignment: .leading, spacing: 4) {
                 WindowSection(title: "週枠", window: state.sevenDay, now: now, resetText: Display.dateTimeText)
-                if let pace = Display.weeklyPace(state.sevenDay, now: now) {
-                    Text("ペース: \(pace.grade.mark) \(pace.text)")
-                        .font(.callout)
-                        .foregroundStyle(color(for: pace.grade))
-                }
+                PaceLine(window: state.sevenDay, now: now)
             }
-            Group {
-                if let updatedAt = state.lastUpdatedAt {
-                    Text("最終更新 \(Display.timeText(updatedAt))（\(Display.elapsedText(since: updatedAt, now: now))）")
-                } else {
-                    Text("最終更新 --")
+            UpdatedLine(updatedAt: state.lastUpdatedAt, now: now)
+            if let codex = model.codex {
+                Divider()
+                SectionHeading(title: "Codex")
+                ForEach(Array(codex.windows.enumerated()), id: \.offset) { _, item in
+                    CodexWindowSection(item: item, now: now)
                 }
+                UpdatedLine(updatedAt: codex.fetchedAt, now: now)
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .frame(width: 260, alignment: .leading)
+    }
+
+}
+
+/// 節の見出し（"Claude Code"，"Codex"）．
+private struct SectionHeading: View {
+    let title: String
+
+    var body: some View {
+        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+    }
+}
+
+/// Codex の1つの枠．週枠には消費ペースも出す．
+private struct CodexWindowSection: View {
+    let item: CodexWindow
+    let now: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            WindowSection(title: item.kind.name, window: item.window, now: now, resetText: resetText)
+            if item.kind == .week {
+                PaceLine(window: item.window, now: now)
+            }
+        }
+    }
+
+    /// 1日以上の枠はリセット時刻を日付つきで出す．
+    private func resetText(_ unix: Double, _ timeZone: TimeZone) -> String {
+        item.kind.showsDate
+            ? Display.dateTimeText(unix, timeZone: timeZone) : Display.timeText(unix, timeZone: timeZone)
+    }
+}
+
+/// 週の消費ペース．値が無い，またはリセット済みのときは何も出さない．
+private struct PaceLine: View {
+    let window: RateWindow?
+    let now: Double
+
+    var body: some View {
+        if let pace = Display.weeklyPace(window, now: now) {
+            Text("ペース: \(pace.grade.mark) \(pace.text)")
+                .font(.callout)
+                .foregroundStyle(color(for: pace.grade))
+        }
     }
 
     private func color(for grade: PaceGrade) -> Color {
@@ -39,6 +84,24 @@ struct PanelView: View {
         case .tight: .yellow
         case .bad: .red
         }
+    }
+}
+
+/// 最終更新時刻と経過時間．
+private struct UpdatedLine: View {
+    let updatedAt: Double?
+    let now: Double
+
+    var body: some View {
+        Group {
+            if let updatedAt {
+                Text("最終更新 \(Display.timeText(updatedAt))（\(Display.elapsedText(since: updatedAt, now: now))）")
+            } else {
+                Text("最終更新 --")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
     }
 }
 

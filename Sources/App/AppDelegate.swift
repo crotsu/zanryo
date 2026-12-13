@@ -7,6 +7,8 @@ import ZanryoCore
 @MainActor
 final class Model: ObservableObject {
     @Published var state = UsageState()
+    /// Codex の利用枠．一度も取得できていない間は nil（区画も節も出さない）
+    @Published var codex: CodexState?
     @Published var now = Date().timeIntervalSince1970
 }
 
@@ -32,6 +34,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// セッション記録の置き場所．更新時刻だけを見る．
     private let projectsDirectory = URL(
         fileURLWithPath: Probe.projectsDirectory(
+            environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory()),
+        isDirectory: true)
+
+    // Codex の利用枠の取得（仕様書 6.6）
+    /// 走査または取得の最中か（同時に2つ走らせない）
+    private var codexFetching = false
+    /// 前回の取得を始めた時刻（成功・失敗を問わない）
+    private var lastCodexStartedAt: Double?
+    /// 環境変数 ZANRYO_DISABLE_CODEX=1 で Codex の取得と表示を止められる（検証用）．
+    private let codexDisabled = Codex.isDisabled(environment: ProcessInfo.processInfo.environment)
+    /// Codex のセッション記録の置き場所．更新時刻だけを見る．
+    private let codexSessionsDirectory = URL(
+        fileURLWithPath: Codex.sessionsDirectory(
             environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory()),
         isDirectory: true)
 
@@ -72,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         refresh()
         probeIfNeeded()
+        fetchCodexIfNeeded()
         requestNotificationAuthorization()
         startWatching()
         // 1分ごとに再描画し，問い合わせが要るかを判定する．メニューを開いている間も動くよう common モードに登録する．
@@ -79,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             MainActor.assumeIsolated {
                 self?.refresh()
                 self?.probeIfNeeded()
+                self?.fetchCodexIfNeeded()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -95,7 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.now = Date().timeIntervalSince1970
         updateMenuBar()
         panelHost.frame.size = panelHost.fittingSize
-        notifier.check(state: model.state, now: model.now)
+        notifier.check(state: model.state, codex: model.codex, now: model.now)
     }
 
     // MARK: 問い合わせ
@@ -132,6 +149,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // MARK: Codex
+
+    /// 契機（仕様書 6.6）を満たしていれば，codex コマンドで Codex の利用枠を取得する．
+    /// 起動直後は走査せずに1回取得する．その後は，セッション記録に新しい更新があるときだけ取得する．
+    /// セッション記録の走査とコマンドの実行はメインスレッドの外で行う．
+    private func fetchCodexIfNeeded() {
+        guard !codexDisabled, !codexFetching,
+              Codex.isDue(now: Date().timeIntervalSince1970, lastStartedAt: lastCodexStartedAt),
+              let executable = Codex.codexPath(
+                environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory(),
+                isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
+        else { return }
+        codexFetching = true
+        Task {
+            defer { codexFetching = false }
+            if lastCodexStartedAt != nil {
+                let directory = codexSessionsDirectory
+                let activity = await Self.background { Probe.latestSessionActivity(in: directory) }
+                guard Codex.shouldFetch(
+                    now: Date().timeIntervalSince1970, latestSessionActivity: activity,
+                    lastStartedAt: lastCodexStartedAt)
+                else { return }
+            }
+            lastCodexStartedAt = Date().timeIntervalSince1970
+            // 起動できない，時間切れ，読めない応答は黙って無視し，今の値を維持する
+            guard let output = await Self.background({ Codex.run(executable: executable) }),
+                  let windows = Codex.parse(output)
+            else { return }
+            // 取得した値はそのまま採用する
+            model.codex = CodexState(windows: windows, fetchedAt: Date().timeIntervalSince1970)
+            refresh()
+        }
+    }
+
     /// 時間のかかる処理をメインスレッドの外で実行する．
     private nonisolated static func background<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { continuation in
@@ -148,10 +199,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// メニューバーの画像（文字の後ろに使用率バー）を作り直す．
     private func updateMenuBar() {
         guard let button = statusItem.button else { return }
-        let segments = Display.menuBarSegments(model.state, now: model.now)
+        // Claude Code の区画の右に，Codex の区画（取得できているときだけ）を並べる
+        let groups = [
+            Display.menuBarSegments(model.state, now: model.now),
+            Codex.menuBarSegments(model.codex, now: model.now),
+        ]
         let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        button.image = GaugeImage.make(segments: segments, dark: dark)
-        button.setAccessibilityLabel(segments.map(\.text).joined(separator: " "))
+        button.image = GaugeImage.make(groups: groups, dark: dark)
+        button.setAccessibilityLabel(groups.joined().map(\.text).joined(separator: " "))
     }
 
     /// ディレクトリを監視する．latest.json は mv で置き換えられるため，ファイルではなくディレクトリを見る．
