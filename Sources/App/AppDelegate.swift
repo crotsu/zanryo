@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var panelHost: NSHostingView<PanelView>!
     private var loginItem: NSMenuItem!
+    private var notifyItem: NSMenuItem!
+    private let notifier = LowNotifier()
     private var watcher: DispatchSourceFileSystemObject?
     private var timer: Timer?
 
@@ -43,10 +45,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loginItem = NSMenuItem(title: "ログイン時に起動", action: #selector(toggleLoginItem), keyEquivalent: "")
         loginItem.target = self
         menu.addItem(loginItem)
+        notifyItem = NSMenuItem(title: "残量が少ないときに通知", action: #selector(toggleNotify), keyEquivalent: "")
+        notifyItem.target = self
+        menu.addItem(notifyItem)
         menu.addItem(NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
 
         refresh()
+        requestNotificationAuthorization()
         startWatching()
         // 1分ごとに再描画する．メニューを開いている間も動くよう common モードに登録する．
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
@@ -66,6 +72,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.now = Date().timeIntervalSince1970
         statusItem.button?.attributedTitle = menuBarTitle()
         panelHost.frame.size = panelHost.fittingSize
+        notifier.check(state: model.state, now: model.now)
+    }
+
+    /// 切り替えがオンなら通知の許可を求め，結果が出たら判定し直す．
+    private func requestNotificationAuthorization() {
+        guard notifier.isEnabled else { return }
+        notifier.requestAuthorization { [weak self] in self?.refresh() }
     }
 
     private func menuBarTitle() -> NSAttributedString {
@@ -105,6 +118,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         refresh()
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        notifyItem.state = notifier.isEnabled ? .on : .off
+    }
+
+    @objc private func toggleNotify() {
+        notifier.isEnabled.toggle()
+        requestNotificationAuthorization()
+        refresh()
     }
 
     @objc private func toggleLoginItem() {
