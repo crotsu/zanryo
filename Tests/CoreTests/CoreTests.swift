@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 import Testing
 @testable import ZanryoCore
@@ -243,59 +242,5 @@ private func window(_ used: Double, _ resetsIn: Double) -> RateWindow {
         try Data(#"{"updated_at": 5, "rate_limits": {"five_hour": {"used_percentage": 50, "resets_at": 9}}}"#.utf8)
             .write(to: file)
         #expect(Snapshot.load(from: file) == Snapshot(updatedAt: 5, fiveHour: RateWindow(usedPercentage: 50, resetsAt: 9)))
-    }
-}
-
-// MARK: ウィンドウの位置
-
-@Suite struct WindowPlacementTests {
-    // ノッチのある内蔵ディスプレイ相当（1512x982，メニューバー33pt）
-    let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
-    let visible = CGRect(x: 0, y: 0, width: 1512, height: 949)
-    let size = CGSize(width: 140, height: 24)
-
-    @Test func 初期位置はメイン画面の右上でメニューバーの下() {
-        let origin = WindowPlacement.defaultOrigin(windowSize: size, visibleFrame: visible)
-        #expect(origin == CGPoint(x: 1512 - 140 - 12, y: 949 - 24 - 12))
-        #expect(WindowPlacement.isOnScreen(CGRect(origin: origin, size: size), screenFrames: [screen]))
-    }
-
-    @Test func 画面内かどうかの判定() {
-        func onScreen(_ x: CGFloat, _ y: CGFloat, _ screens: [CGRect]) -> Bool {
-            WindowPlacement.isOnScreen(CGRect(origin: CGPoint(x: x, y: y), size: size), screenFrames: screens)
-        }
-        #expect(onScreen(0, 0, [screen]))
-        #expect(onScreen(1512 - 140, 982 - 24, [screen]))   // 右上の角にちょうど収まる
-        #expect(!onScreen(1512 - 139, 100, [screen]))       // 右にはみ出す
-        #expect(!onScreen(100, 982 - 23, [screen]))         // 上にはみ出す
-        #expect(!onScreen(-1, 100, [screen]))
-        #expect(!onScreen(100, -33, [screen]))
-        #expect(!onScreen(100, 100, []))
-        // 2枚目の画面の中なら画面内
-        let second = CGRect(x: 1512, y: 0, width: 1920, height: 1080)
-        #expect(onScreen(2000, 500, [screen, second]))
-        #expect(!onScreen(2000, 500, [screen]))
-        // 2枚の画面にまたがる位置は画面外として扱う
-        #expect(!onScreen(1512 - 70, 500, [screen, second]))
-    }
-
-    @Test func 保存した位置が画面内ならそれを使う() {
-        let saved = CGPoint(x: 300, y: 400)
-        #expect(WindowPlacement.resolveOrigin(saved: saved, windowSize: size, screenFrames: [screen], mainVisibleFrame: visible) == saved)
-    }
-
-    @Test func 保存した位置が無いか画面外なら初期位置に戻す() {
-        let initial = WindowPlacement.defaultOrigin(windowSize: size, visibleFrame: visible)
-        #expect(WindowPlacement.resolveOrigin(saved: nil, windowSize: size, screenFrames: [screen], mainVisibleFrame: visible) == initial)
-        // 外した外部ディスプレイ上の位置
-        #expect(WindowPlacement.resolveOrigin(saved: CGPoint(x: 2000, y: 500), windowSize: size, screenFrames: [screen], mainVisibleFrame: visible) == initial)
-        #expect(WindowPlacement.resolveOrigin(saved: CGPoint(x: 100, y: -33), windowSize: size, screenFrames: [screen], mainVisibleFrame: visible) == initial)
-    }
-
-    @Test func ドラッグとクリックの区別() {
-        #expect(!WindowPlacement.isDrag(dx: 0, dy: 0))
-        #expect(!WindowPlacement.isDrag(dx: 2, dy: -3))
-        #expect(WindowPlacement.isDrag(dx: 4, dy: 0))
-        #expect(WindowPlacement.isDrag(dx: -3, dy: 3))
     }
 }

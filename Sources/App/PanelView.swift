@@ -1,7 +1,7 @@
 import SwiftUI
 import ZanryoCore
 
-/// ウィンドウをクリックしたときに出す詳細．
+/// メニューバーの項目をクリックしたときに出す詳細．
 struct PanelView: View {
     @ObservedObject var model: Model
 
