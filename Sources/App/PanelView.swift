@@ -19,7 +19,7 @@ struct PanelView: View {
                 }
             }
             Group {
-                if let updatedAt = state.updatedAt {
+                if let updatedAt = state.lastUpdatedAt {
                     Text("最終更新 \(Display.timeText(updatedAt))（\(Display.elapsedText(since: updatedAt, now: now))）")
                 } else {
                     Text("最終更新 --")

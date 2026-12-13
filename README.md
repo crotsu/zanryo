@@ -10,7 +10,10 @@ Claude Codeの利用枠（5時間枠と週枠）の残量を，macOSのメニュ
 
 ## しくみ
 
-Claude Codeは，ステータスライン用コマンドの標準入力に `rate_limits`（使用率とリセット時刻）を渡す．ステータスラインスクリプトに数行を足してこの値を `latest.json` に書き出し，アプリがそのファイルを監視して表示する．ネットワーク通信と認証情報の読み取りは行わない．
+Claude Codeは，ステータスライン用コマンドの標準入力に `rate_limits`（使用率とリセット時刻）を渡す．ステータスラインスクリプトに数行を足してこの値を `latest.json` に書き出し，アプリがそのファイルを監視して表示する．
+ステータスラインは対話的なセッションでだけ実行されるため，Orca などが claude を非対話モードで起動した分はこの経路では分からない．そこで，利用があったときだけ，アプリが claude コマンドを1回起動して残量を問い合わせる（下の「問い合わせ」）．
+
+アプリ自身は通信も認証情報の読み取りもしないが，claude コマンドを起動して残量を問い合わせる．通信と認証は claude コマンドが行う．
 
 ## 動作環境
 
@@ -54,6 +57,22 @@ scripts/build-app.sh
 - メニューの「残量が少ないときに通知」で切り替える（既定はオン）．
 - macOS の通知の許可が無い場合は，何も出さずに通知しないだけになる．許可は「システム設定」の「通知」で変えられる．
 
+## 問い合わせ
+
+- 内容: `claude -p 'ok' --model haiku --output-format stream-json ...` を，セッションを保存せず，設定，フック，MCP，ツールを読み込まない最小の構成で1回実行し，標準出力の `rate_limit_event` の行にある `rate_limit_info.unifiedWindows` から，5時間枠と週枠の使用率とリセット時刻を読む．得た値は，ステータスライン由来の値と同じ規則（同じ枠なら使用率の大きい方，など）で取り込む．
+- 契機: 1分ごと（と起動直後）に判定し，次のすべてを満たすときだけ問い合わせる．使っていないときは問い合わせない（問い合わせ自体が新しい5時間枠を始めてしまうため）．
+  - `~/.claude/projects` 以下のセッション記録（`*.jsonl`）の最も新しい更新時刻が，手元の値の最終更新（ステータスライン由来の記録と，前回の問い合わせ成功の新しい方）より後である．
+  - セッション記録の最も新しい更新時刻が，前回の問い合わせの開始（成功・失敗を問わない）より後である．失敗した後は，新しい利用があるまで再試行しない．
+  - 前回の問い合わせの開始から5分以上たっている．
+  - ステータスライン由来の記録が5分以内に更新されていない（対話的な利用で足りているときは問い合わせない）．
+- 間隔: 非対話モードで使い続けている間は，5〜6分に1回になる．
+- 消費の目安: 1回あたり約1秒，Haiku で約960トークン（2026-12-13 実測）．
+- セッション記録は更新時刻だけを見る．中身は開かない．
+- claude コマンドは，環境変数 `ZANRYO_CLAUDE_PATH`，`~/.local/bin/claude`，`/opt/homebrew/bin/claude`，`/usr/local/bin/claude` の順に探す．見つからなければ問い合わせない．
+- 失敗，時間切れ（30秒），読めない出力は黙って無視し，今の値を維持する．
+- `unifiedWindows` は公式ドキュメントに記載が見当たらない非公開の項目で，将来読めなくなる可能性がある．その場合はステータスライン由来の値だけで動く．
+- 設定の切り替えは無い．環境変数 `ZANRYO_DISABLE_PROBE=1` を付けて起動すると問い合わせをしない（検証用）．
+
 ## テスト
 
 ```sh
@@ -64,22 +83,24 @@ scripts/test-record-snippet.sh   # 記録用の断片の検証
 - `scripts/test.sh` は `swift test` を呼ぶ．Command Line Tools だけの環境では，素の `swift test` がテスト用マクロのプラグインを見つけられないため，その場所を引数で渡している．
 - `scripts/test-record-snippet.sh` は，ステータスラインスクリプト（既定は `~/.claude/statusline-command.sh`，引数で変更可）を `build/` の下にコピーし，断片を足したものと元のものとで出力と終了コードが変わらないこと，`latest.json` が期待どおり書かれることを確かめる．元のファイルと実際の書き出し先には触れない．
 
-アプリを実際のデータと切り離して試すには，環境変数 `ZANRYO_DATA_DIR` で `latest.json` の置き場所を切り替える．`ZANRYO_DISABLE_NOTIFICATIONS=1` を付けると，通知の許可を求めず，通知も送らない．
+アプリを実際のデータと切り離して試すには，環境変数 `ZANRYO_DATA_DIR` で `latest.json` の置き場所を切り替える．`ZANRYO_DISABLE_NOTIFICATIONS=1` を付けると，通知の許可を求めず，通知も送らない．`ZANRYO_DISABLE_PROBE=1` を付けると，問い合わせをしない（付けないと，条件を満たしたときに本物の claude コマンドが実行され，利用枠を使う）．
 
 ```sh
 mkdir -p /tmp/zanryo-data
-ZANRYO_DATA_DIR=/tmp/zanryo-data ZANRYO_DISABLE_NOTIFICATIONS=1 build/zanryo.app/Contents/MacOS/zanryo &
+ZANRYO_DATA_DIR=/tmp/zanryo-data ZANRYO_DISABLE_NOTIFICATIONS=1 ZANRYO_DISABLE_PROBE=1 build/zanryo.app/Contents/MacOS/zanryo &
 now=$(date +%s)
 echo "{\"updated_at\": $now, \"rate_limits\": {\"five_hour\": {\"used_percentage\": 24, \"resets_at\": $((now + 6000))}}}" > /tmp/zanryo-data/tmp.json
 mv /tmp/zanryo-data/tmp.json /tmp/zanryo-data/latest.json
 ```
 
+問い合わせを試すときは，決まった出力を返す偽のコマンドを `ZANRYO_CLAUDE_PATH` に，走査の対象にする一時ディレクトリを `ZANRYO_PROJECTS_DIR` に指定する．
+
 ## 構成
 
 | 場所 | 内容 |
 |---|---|
-| `Sources/Core` | JSONの読み取り，値の採用規則，残量とペースの計算，表示文字列の整形，通知すべきかの判定（UIに依存しない） |
-| `Sources/App` | メニューバー表示，ファイル監視，タイマー，ログイン時起動，通知の設定と送信 |
+| `Sources/Core` | JSONの読み取り，値の採用規則，残量とペースの計算，表示文字列の整形，通知すべきかの判定，問い合わせの出力の読み取りと契機の判定（UIに依存しない） |
+| `Sources/App` | メニューバー表示，ファイル監視，タイマー，ログイン時起動，通知の設定と送信，claude コマンドの起動 |
 | `Tests/CoreTests` | Core の単体テスト |
 | `scripts/build-app.sh` | `.app` の組み立て |
 | `scripts/record-snippet.sh` | ステータスラインスクリプトに足す記録用の断片 |
@@ -88,6 +109,8 @@ mv /tmp/zanryo-data/tmp.json /tmp/zanryo-data/latest.json
 ## 既知の制約
 
 - Claude Codeのセッションが動いていない間は値が更新されない．その間に他のマシンで使った分は，このMacで次にセッションが動くまで反映されない．
+- 非対話モードでの利用は，問い合わせの間隔（5〜6分）の分だけ遅れて反映される．問い合わせは利用枠をわずかに消費する．
+- 問い合わせが頼っている `unifiedWindows` が読めなくなった場合，非対話モードでの利用は反映されなくなる（ステータスライン由来の値だけで動く）．
 - 保持している値はアプリのメモリ上にだけある．アプリを起動し直すと，その時点の `latest.json` の値から始まる（通知済みの記録と通知の切り替えは保存される）．
 - `rate_limits` の仕様はClaude Code側の変更で変わりうる．項目が無い場合は `--` と表示する．
 - macOS 27 では，メニューバーに入りきらない項目（新しく追加された項目を含む可能性がある）が，ステータス項目の並びの左端にある「«」の奥にまとめられ，見えないことがある．その場合は「«」を押して確認する．⌘ドラッグで見える位置へ移せる場合がある（この環境では未確認）．

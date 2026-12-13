@@ -21,6 +21,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var watcher: DispatchSourceFileSystemObject?
     private var timer: Timer?
 
+    // 問い合わせ（仕様書 6.5）
+    /// 走査または問い合わせの最中か（同時に2つ走らせない）
+    private var probing = false
+    /// 前回の問い合わせを始めた時刻（成功・失敗を問わない）
+    private var lastProbeStartedAt: Double?
+    /// 環境変数 ZANRYO_DISABLE_PROBE=1 で問い合わせを止められる（検証用）．
+    private let probeDisabled = ProcessInfo.processInfo.environment["ZANRYO_DISABLE_PROBE"] == "1"
+    /// セッション記録の置き場所．更新時刻だけを見る．
+    private let projectsDirectory = URL(
+        fileURLWithPath: Probe.projectsDirectory(
+            environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory()),
+        isDirectory: true)
+
     /// latest.json を置くディレクトリ．環境変数 ZANRYO_DATA_DIR で切り替えられる（検証用）．
     private let dataDirectory: URL = {
         if let dir = ProcessInfo.processInfo.environment["ZANRYO_DATA_DIR"], !dir.isEmpty {
@@ -52,11 +65,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         refresh()
+        probeIfNeeded()
         requestNotificationAuthorization()
         startWatching()
-        // 1分ごとに再描画する．メニューを開いている間も動くよう common モードに登録する．
+        // 1分ごとに再描画し，問い合わせが要るかを判定する．メニューを開いている間も動くよう common モードに登録する．
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            MainActor.assumeIsolated {
+                self?.refresh()
+                self?.probeIfNeeded()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -73,6 +90,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.attributedTitle = menuBarTitle()
         panelHost.frame.size = panelHost.fittingSize
         notifier.check(state: model.state, now: model.now)
+    }
+
+    // MARK: 問い合わせ
+
+    /// 契機（仕様書 6.5）を満たしていれば，claude コマンドで残量を問い合わせる．
+    /// セッション記録の走査とコマンドの実行はメインスレッドの外で行う．
+    private func probeIfNeeded() {
+        guard !probeDisabled, !probing,
+              Probe.isDue(
+                now: Date().timeIntervalSince1970, statuslineUpdatedAt: model.state.updatedAt,
+                lastStartedAt: lastProbeStartedAt),
+              let executable = Probe.claudePath(
+                environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory(),
+                isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
+        else { return }
+        probing = true
+        Task {
+            defer { probing = false }
+            let directory = projectsDirectory
+            let activity = await Self.background { Probe.latestSessionActivity(in: directory) }
+            let now = Date().timeIntervalSince1970
+            guard Probe.shouldProbe(
+                now: now, latestSessionActivity: activity, statuslineUpdatedAt: model.state.updatedAt,
+                lastSucceededAt: model.state.probedAt, lastStartedAt: lastProbeStartedAt)
+            else { return }
+            lastProbeStartedAt = now
+            // 失敗や読めない出力は黙って無視し，今の値を維持する
+            guard let output = await Self.background({ ProbeRunner.run(executable: executable) }),
+                  let snapshot = Probe.parse(output)
+            else { return }
+            model.state.applyProbe(snapshot, at: Date().timeIntervalSince1970)
+            refresh()
+        }
+    }
+
+    /// 時間のかかる処理をメインスレッドの外で実行する．
+    private nonisolated static func background<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async { continuation.resume(returning: work()) }
+        }
     }
 
     /// 切り替えがオンなら通知の許可を求め，結果が出たら判定し直す．

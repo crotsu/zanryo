@@ -6,6 +6,13 @@ public struct UsageState: Equatable, Sendable {
     public var sevenDay: RateWindow?
     /// これまでに読んだ `updated_at` のうち最も新しいもの
     public var updatedAt: Double?
+    /// 問い合わせ（仕様書 6.5）が最後に成功した時刻
+    public var probedAt: Double?
+
+    /// 最終更新時刻．ステータスライン由来（`updatedAt`）と問い合わせ由来（`probedAt`）の新しい方．
+    public var lastUpdatedAt: Double? {
+        [updatedAt, probedAt].compactMap { $0 }.max()
+    }
 
     /// `resets_at` を同じ枠とみなす差（秒）
     public static let sameWindowTolerance: Double = 60
@@ -22,6 +29,14 @@ public struct UsageState: Equatable, Sendable {
         if let new = snapshot.updatedAt {
             updatedAt = max(updatedAt ?? new, new)
         }
+    }
+
+    /// 問い合わせで得た値を，ステータスライン由来の値と同じ採用規則で取り込む．
+    /// - Parameter time: 問い合わせが成功した時刻
+    public mutating func applyProbe(_ snapshot: Snapshot, at time: Double) {
+        fiveHour = Self.adopt(held: fiveHour, new: snapshot.fiveHour)
+        sevenDay = Self.adopt(held: sevenDay, new: snapshot.sevenDay)
+        probedAt = max(probedAt ?? time, time)
     }
 
     /// 採用規則．保持値と新しい値から，保持すべき値を返す．
