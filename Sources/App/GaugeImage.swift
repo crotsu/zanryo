@@ -1,7 +1,7 @@
 import AppKit
 import ZanryoCore
 
-/// 残量バーの色（メニューバーとパネルで共通）．
+/// 使用率バーの色（メニューバーとパネルで共通）．
 enum GaugePalette {
     /// バーの色．明るい外観と暗い外観のそれぞれに合う色を macOS が選ぶ．
     static func fill(_ color: GaugeColor) -> NSColor {
@@ -23,7 +23,7 @@ enum GaugePalette {
     static var text: NSColor { NSColor(white: 0, alpha: 0.9) }
 }
 
-/// メニューバーに出す画像（文字の後ろに残量バーを描いたもの）．
+/// メニューバーに出す画像（文字の後ろに使用率バーを描いたもの）．
 enum GaugeImage {
     /// 区画の高さ
     static let height: CGFloat = 16
@@ -46,7 +46,7 @@ enum GaugeImage {
         ceil((string as NSString).size(withAttributes: attributes).width)
     }
 
-    /// 区画の幅．数字が最も広い「100%」のときの幅に固定し，残量が変わっても幅が変わらないようにする．
+    /// 区画の幅．数字が最も広い「100%」のときの幅に固定し，使用率が変わっても幅が変わらないようにする．
     static func segmentWidth(label: String) -> CGFloat {
         padding + width(of: label) + labelGap + width(of: "100%") + padding
     }
@@ -86,7 +86,7 @@ enum GaugeImage {
         GaugePalette.track(dark: dark).setFill()
         rect.fill()
         if let color = segment.color {
-            let fillWidth = Display.gaugeFillWidth(remaining: segment.remaining, width: rect.width)
+            let fillWidth = Display.gaugeFillWidth(used: segment.used, width: rect.width)
             if fillWidth > 0 {
                 GaugePalette.fill(color).setFill()
                 NSRect(x: rect.minX, y: rect.minY, width: fillWidth, height: rect.height).fill()

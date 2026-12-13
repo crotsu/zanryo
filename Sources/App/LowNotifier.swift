@@ -2,7 +2,7 @@ import Foundation
 import UserNotifications
 import ZanryoCore
 
-/// 残量が少ないときの通知を送る．通知すべきかの判定は Core（LowNotice）が行い，
+/// 使用率が高いときの通知を送る．通知すべきかの判定は Core（LowNotice）が行い，
 /// ここでは設定と通知済みの記録（UserDefaults），許可，送信だけを扱う．
 @MainActor
 final class LowNotifier: NSObject, UNUserNotificationCenterDelegate {
@@ -24,7 +24,7 @@ final class LowNotifier: NSObject, UNUserNotificationCenterDelegate {
         center?.delegate = self
     }
 
-    /// 「残量が少ないときに通知」の切り替え．既定はオン．
+    /// 「使用率が高いときに通知」の切り替え．既定はオン．
     var isEnabled: Bool {
         get { defaults.object(forKey: Self.enabledKey) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Self.enabledKey) }

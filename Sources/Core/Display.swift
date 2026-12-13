@@ -1,10 +1,10 @@
 import Foundation
 
-/// 残量バーの色．
+/// 使用率バーの色．
 public enum GaugeColor: Equatable, Sendable {
-    case green   // 残量50%以上
-    case yellow  // 残量25%以上50%未満
-    case red     // 残量25%未満
+    case green   // 使用率50%以下
+    case yellow  // 使用率50%超〜75%以下
+    case red     // 使用率75%超
 }
 
 /// 週の消費ペースの判定．
@@ -32,69 +32,69 @@ public struct Pace: Equatable, Sendable {
 public struct MenuBarSegment: Equatable, Sendable {
     /// 枠の名前（"5h"，"週"）
     public var label: String
-    /// 残量の文字（"51%"，"--"）
+    /// 使用率の文字（"37%"，"--"）
     public var value: String
-    /// 残量（整数%）．値が無い枠は nil
-    public var remaining: Int?
+    /// 使用率（整数%）．値が無い枠は nil
+    public var used: Int?
 
-    /// 読み上げなどに使う1行の文字列（例: "5h 51%"）
+    /// 読み上げなどに使う1行の文字列（例: "5h 37%"）
     public var text: String { "\(label) \(value)" }
     /// バーの色．値が無い枠は nil（バーなし）
-    public var color: GaugeColor? { Display.gaugeColor(remaining: remaining) }
+    public var color: GaugeColor? { Display.gaugeColor(used: used) }
     /// バーを塗る割合 0〜1
-    public var fillFraction: Double { Display.gaugeFraction(remaining: remaining) }
+    public var fillFraction: Double { Display.gaugeFraction(used: used) }
 }
 
 public enum Display {
-    // MARK: 残量
+    // MARK: 使用率
 
-    /// 残量（整数%）．値が無い枠は nil，リセット時刻を過ぎた枠は 100．
-    public static func remainingPercent(_ window: RateWindow?, now: Double) -> Int? {
+    /// 使用率（整数%，100%のうち何%使ったか）．値が無い枠は nil，リセット時刻を過ぎた枠は 0．
+    public static func usedPercent(_ window: RateWindow?, now: Double) -> Int? {
         guard let window else { return nil }
-        if isReset(window, now: now) { return 100 }
-        return Int(clampedRest(window).rounded())
+        if isReset(window, now: now) { return 0 }
+        return Int(clampedUsed(window).rounded())
     }
 
     public static func isReset(_ window: RateWindow, now: Double) -> Bool {
         now >= window.resetsAt
     }
 
-    public static func percentText(_ remaining: Int?) -> String {
-        remaining.map { "\($0)%" } ?? "--"
+    public static func percentText(_ percent: Int?) -> String {
+        percent.map { "\($0)%" } ?? "--"
     }
 
-    // MARK: 残量バー
+    // MARK: 使用率バー
 
-    /// 緑にする残量（%）．これ以上は緑．
-    public static let greenThreshold = 50
-    /// 黄にする残量（%）．これ以上で緑の基準に届かなければ黄，これ未満は赤．
-    public static let yellowThreshold = 25
+    /// 緑の上限（使用率%）．これ以下は緑．
+    public static let greenLimit = 50
+    /// 黄の上限（使用率%）．緑の上限を超えてこれ以下なら黄，これを超えると赤．
+    public static let yellowLimit = 75
 
-    /// バーの色．残量50%以上は緑，25%以上は黄，それ未満は赤．値が無い枠は nil（バーなし）．
-    public static func gaugeColor(remaining: Int?) -> GaugeColor? {
-        guard let remaining else { return nil }
-        if remaining >= greenThreshold { return .green }
-        if remaining >= yellowThreshold { return .yellow }
+    /// バーの色．使用率50%以下は緑，75%以下は黄，それを超えると赤．値が無い枠は nil（バーなし）．
+    public static func gaugeColor(used: Int?) -> GaugeColor? {
+        guard let used else { return nil }
+        if used <= greenLimit { return .green }
+        if used <= yellowLimit { return .yellow }
         return .red
     }
 
     /// バーを塗る割合 0〜1．値が無い枠は 0．
-    public static func gaugeFraction(remaining: Int?) -> Double {
-        guard let remaining else { return 0 }
-        return Double(min(max(remaining, 0), 100)) / 100
+    public static func gaugeFraction(used: Int?) -> Double {
+        guard let used else { return 0 }
+        return Double(min(max(used, 0), 100)) / 100
     }
 
-    /// バーを塗る幅．区画の幅 `width` のうち，左端から残量の割合だけ塗る．
-    public static func gaugeFillWidth(remaining: Int?, width: Double) -> Double {
-        max(width, 0) * gaugeFraction(remaining: remaining)
+    /// バーを塗る幅．区画の幅 `width` のうち，左端から使用率の割合だけ塗る．
+    public static func gaugeFillWidth(used: Int?, width: Double) -> Double {
+        max(width, 0) * gaugeFraction(used: used)
     }
 
     // MARK: メニューバー
 
     public static func menuBarSegments(_ state: UsageState, now: Double) -> [MenuBarSegment] {
         [("5h", state.fiveHour), ("週", state.sevenDay)].map { label, window in
-            let remaining = remainingPercent(window, now: now)
-            return MenuBarSegment(label: label, value: percentText(remaining), remaining: remaining)
+            let used = usedPercent(window, now: now)
+            return MenuBarSegment(label: label, value: percentText(used), used: used)
         }
     }
 
@@ -155,7 +155,11 @@ public enum Display {
         return Pace(grade: grade, text: text)
     }
 
+    private static func clampedUsed(_ window: RateWindow) -> Double {
+        min(max(window.usedPercentage, 0), 100)
+    }
+
     private static func clampedRest(_ window: RateWindow) -> Double {
-        min(max(100 - window.usedPercentage, 0), 100)
+        100 - clampedUsed(window)
     }
 }

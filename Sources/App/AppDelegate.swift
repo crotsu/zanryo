@@ -64,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loginItem = NSMenuItem(title: "ログイン時に起動", action: #selector(toggleLoginItem), keyEquivalent: "")
         loginItem.target = self
         menu.addItem(loginItem)
-        notifyItem = NSMenuItem(title: "残量が少ないときに通知", action: #selector(toggleNotify), keyEquivalent: "")
+        notifyItem = NSMenuItem(title: "使用率が高いときに通知", action: #selector(toggleNotify), keyEquivalent: "")
         notifyItem.target = self
         menu.addItem(notifyItem)
         menu.addItem(NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
@@ -100,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: 問い合わせ
 
-    /// 契機（仕様書 6.5）を満たしていれば，claude コマンドで残量を問い合わせる．
+    /// 契機（仕様書 6.5）を満たしていれば，claude コマンドで使用率を問い合わせる．
     /// セッション記録の走査とコマンドの実行はメインスレッドの外で行う．
     private func probeIfNeeded() {
         guard !probeDisabled, !probing,
@@ -145,7 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notifier.requestAuthorization { [weak self] in self?.refresh() }
     }
 
-    /// メニューバーの画像（文字の後ろに残量バー）を作り直す．
+    /// メニューバーの画像（文字の後ろに使用率バー）を作り直す．
     private func updateMenuBar() {
         guard let button = statusItem.button else { return }
         let segments = Display.menuBarSegments(model.state, now: model.now)
