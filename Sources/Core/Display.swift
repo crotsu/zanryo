@@ -57,11 +57,16 @@ public enum Display {
         Double(remainingPercent(window, now: now) ?? 0) / 100
     }
 
+    /// 赤にする残量（%）．通知のしきい値にも使う．
+    public static let criticalThreshold = 20
+    /// 黄にする残量（%）
+    public static let warningThreshold = 50
+
     /// 色の段階．残量20%以下は赤，50%以下は黄．
     public static func level(remaining: Int?) -> Level {
         guard let remaining else { return .normal }
-        if remaining <= 20 { return .critical }
-        if remaining <= 50 { return .warning }
+        if remaining <= criticalThreshold { return .critical }
+        if remaining <= warningThreshold { return .warning }
         return .normal
     }
 

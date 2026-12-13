@@ -244,3 +244,83 @@ private func window(_ used: Double, _ resetsIn: Double) -> RateWindow {
         #expect(Snapshot.load(from: file) == Snapshot(updatedAt: 5, fiveHour: RateWindow(usedPercentage: 50, resetsAt: 9)))
     }
 }
+
+// MARK: 残量が少ないときの通知
+
+@Suite struct LowNoticeTests {
+    private func pending(
+        fiveHour: RateWindow? = nil, sevenDay: RateWindow? = nil,
+        enabled: Bool = true, notified: [WindowKind: Double] = [:]
+    ) -> [LowNotice] {
+        LowNotice.pending(
+            state: UsageState(fiveHour: fiveHour, sevenDay: sevenDay),
+            now: now, enabled: enabled, notified: notified)
+    }
+
+    @Test func しきい値は赤色のしきい値と同じ() {
+        #expect(LowNotice.threshold == Display.criticalThreshold)
+        #expect(LowNotice.threshold == 20)
+    }
+
+    @Test func 残量20パーセントで通知し21パーセントでは通知しない() {
+        #expect(pending(fiveHour: window(80, 3600)).map(\.kind) == [.fiveHour])
+        #expect(pending(fiveHour: window(79, 3600)).isEmpty)
+        #expect(pending(sevenDay: window(80, 86400)).map(\.kind) == [.sevenDay])
+        #expect(pending(sevenDay: window(79, 86400)).isEmpty)
+    }
+
+    @Test func 題名と本文() {
+        let notices = pending(fiveHour: window(82, 6120), sevenDay: window(95, 3 * 86400 + 5 * 3600))
+        #expect(notices == [
+            LowNotice(kind: .fiveHour, resetsAt: now + 6120,
+                      title: "5時間枠の残量が少なくなりました", body: "残り 18%．リセットまで 1h42m"),
+            LowNotice(kind: .sevenDay, resetsAt: now + 3 * 86400 + 5 * 3600,
+                      title: "週枠の残量が少なくなりました", body: "残り 5%．リセットまで 3d05h"),
+        ])
+    }
+
+    @Test func 同じ枠では1回だけ通知する() {
+        let notified: [WindowKind: Double] = [.fiveHour: now + 3600]
+        #expect(pending(fiveHour: window(85, 3600), notified: notified).isEmpty)
+        #expect(pending(fiveHour: window(99, 3600), notified: notified).isEmpty)
+        // 差がちょうど60秒までは同じ枠とみなす
+        #expect(pending(fiveHour: window(85, 3660), notified: notified).isEmpty)
+        #expect(pending(fiveHour: window(85, 3540), notified: notified).isEmpty)
+    }
+
+    @Test func 枠が変わったら再度通知する() {
+        let notified: [WindowKind: Double] = [.fiveHour: now + 3600]
+        // 新しい枠でも，しきい値を上回っている間は通知しない
+        #expect(pending(fiveHour: window(10, 3600 + 5 * 3600), notified: notified).isEmpty)
+        #expect(pending(fiveHour: window(85, 3600 + 5 * 3600), notified: notified).map(\.kind) == [.fiveHour])
+        #expect(pending(fiveHour: window(85, 3661), notified: notified).map(\.kind) == [.fiveHour])
+    }
+
+    @Test func 通知済みかどうかは枠ごとに独立している() {
+        let notified: [WindowKind: Double] = [.fiveHour: now + 3600]
+        let notices = pending(fiveHour: window(85, 3600), sevenDay: window(85, 86400), notified: notified)
+        #expect(notices.map(\.kind) == [.sevenDay])
+    }
+
+    @Test func リセット済みの枠と値が無い枠では通知しない() {
+        #expect(pending(fiveHour: window(95, 0)).isEmpty)
+        #expect(pending(fiveHour: window(95, -10), sevenDay: window(95, -10)).isEmpty)
+        #expect(pending().isEmpty)
+    }
+
+    @Test func 切り替えがオフなら通知しない() {
+        #expect(pending(fiveHour: window(95, 3600), sevenDay: window(95, 86400), enabled: false).isEmpty)
+    }
+
+    @Test func 起動時にすでに下回っていれば通知し通知済みなら通知しない() {
+        // 起動直後: 保持値は latest.json を1回読んだものだけ
+        var state = UsageState()
+        state.apply(Snapshot(updatedAt: now, fiveHour: window(90, 3600), sevenDay: window(30, 86400)))
+        let first = LowNotice.pending(state: state, now: now, enabled: true, notified: [:])
+        #expect(first.map(\.kind) == [.fiveHour])
+        // 再起動しても，保存してある通知済みの記録があれば同じ枠では通知しない
+        let again = LowNotice.pending(
+            state: state, now: now, enabled: true, notified: [.fiveHour: first[0].resetsAt])
+        #expect(again.isEmpty)
+    }
+}
