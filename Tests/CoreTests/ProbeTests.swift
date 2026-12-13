@@ -3,13 +3,13 @@ import Testing
 @testable import ZanryoCore
 
 /// 非対話モードの出力に含まれる行（実測．uuid などは省略）
-private let measuredLine = #"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1797178200,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.31,"resetsAt":1797178200,"status":"allowed"},"seven_day":{"utilization":0.3,"resetsAt":1797458400,"status":"allowed"}}}}"#
+let measuredLine = #"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1797178200,"rateLimitType":"five_hour","overageStatus":"rejected","overageDisabledReason":"org_level_disabled","isUsingOverage":false,"unifiedWindows":{"five_hour":{"utilization":0.31,"resetsAt":1797178200,"status":"allowed"},"seven_day":{"utilization":0.3,"resetsAt":1797458400,"status":"allowed"}}}}"#
 
 private func parse(_ text: String) -> Snapshot? {
     Probe.parse(Data(text.utf8))
 }
 
-private func approx(_ window: RateWindow?, _ used: Double, _ resetsAt: Double) -> Bool {
+func approx(_ window: RateWindow?, _ used: Double, _ resetsAt: Double) -> Bool {
     guard let window else { return false }
     return abs(window.usedPercentage - used) < 1e-9 && window.resetsAt == resetsAt
 }
@@ -318,5 +318,75 @@ private func approx(_ window: RateWindow?, _ used: Double, _ resetsAt: Double) -
         try touch(root.appendingPathComponent("a/notes.txt"), modified: 1000)
         #expect(Probe.latestSessionActivity(in: root) == nil)
         #expect(Probe.latestSessionActivity(in: root.appendingPathComponent("missing")) == nil)
+    }
+}
+
+// MARK: 実行（偽のコマンド）
+
+@Suite struct ProbeRunTests {
+    /// 決まった動作をする偽のコマンドを一時ディレクトリに作り，body に渡す．本物の claude は実行しない．
+    private func withFake(_ script: String, _ body: (String) -> Void) throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zanryo-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("fake-claude").path
+        try Data("#!/bin/sh\n\(script)\n".utf8).write(to: URL(fileURLWithPath: path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+        body(path)
+    }
+
+    private let rejectedLine = #"{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":1797178200,"status":"rejected"},"seven_day":{"utilization":0.42,"resetsAt":1797458400,"status":"allowed"}}}}"#
+
+    @Test func ゼロで終了したら出力を読み取れる() throws {
+        try withFake("echo '{\"type\":\"system\"}'\necho '\(measuredLine)'\nexit 0") { path in
+            let snapshot = Probe.run(executable: path).flatMap(Probe.parse)
+            #expect(approx(snapshot?.fiveHour, 31, 1_797_178_200))
+            #expect(approx(snapshot?.sevenDay, 30, 1_797_458_400))
+        }
+    }
+
+    @Test func ゼロ以外で終了してもrate_limit_eventがあれば読み取れる() throws {
+        try withFake("echo '\(rejectedLine)'\necho 'error' >&2\nexit 1") { path in
+            let snapshot = Probe.run(executable: path).flatMap(Probe.parse)
+            #expect(approx(snapshot?.fiveHour, 100, 1_797_178_200))
+            #expect(approx(snapshot?.sevenDay, 42, 1_797_458_400))
+            // 読み取れたので成功として扱い，表示に反映される
+            var state = UsageState(fiveHour: RateWindow(usedPercentage: 60, resetsAt: 1_797_178_200))
+            state.applyProbe(snapshot!, at: 1_797_170_000)
+            #expect(Display.remainingPercent(state.fiveHour, now: 1_797_170_000) == 0)
+            #expect(state.probedAt == 1_797_170_000)
+        }
+    }
+
+    @Test func ゼロ以外で終了しrate_limit_eventが無ければ読み取れない() throws {
+        try withFake("echo '{\"type\":\"result\",\"is_error\":true}'\nexit 1") { path in
+            #expect(Probe.run(executable: path) != nil)
+            #expect(Probe.run(executable: path).flatMap(Probe.parse) == nil)
+        }
+        try withFake("exit 2") { path in
+            #expect(Probe.run(executable: path).flatMap(Probe.parse) == nil)
+        }
+    }
+
+    @Test func 時間切れなら出力があっても使わず終了させる() throws {
+        try withFake("echo '\(measuredLine)'\nexec sleep 60") { path in
+            let start = Date()
+            #expect(Probe.run(executable: path, timeout: 1) == nil)
+            #expect(Date().timeIntervalSince(start) < 10)
+        }
+    }
+
+    @Test func 起動できなければnil() {
+        #expect(Probe.run(executable: "/nonexistent/zanryo/claude") == nil)
+    }
+
+    @Test func 標準入力は閉じられ引数はそのまま渡る() throws {
+        try withFake("if IFS= read -r line; then echo stdin=data; else echo stdin=eof; fi\nfor a in \"$@\"; do echo \"arg[$a]\"; done") { path in
+            let output = Probe.run(executable: path).map { String(decoding: $0, as: UTF8.self) }
+            #expect(output?.hasPrefix("stdin=eof\n") == true)
+            #expect(output?.contains("arg[--model]\narg[haiku]\n") == true)
+            #expect(output?.contains("arg[--setting-sources]\narg[]\n") == true)
+        }
     }
 }

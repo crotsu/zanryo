@@ -1,8 +1,8 @@
 import Foundation
 
 /// 問い合わせ（仕様書 6.5）．claude コマンドを非対話モードで1回実行し，その出力から残量を読む．
-/// ここには UI に依存しない部分（引数，出力の読み取り，契機の判定，コマンドの場所の探索）を置く．
-/// 実際の起動は App が行う．
+/// UI に依存しない部分（引数，コマンドの実行，出力の読み取り，契機の判定，コマンドの場所の探索）を置く．
+/// いつ実行するかは App が決める．このコード自身は通信せず，認証情報も読まない（起動した claude コマンドが行う）．
 public enum Probe {
     /// 前回の問い合わせの開始から次の問い合わせまでに空ける時間（秒）
     public static let minimumInterval: Double = 300
@@ -23,6 +23,50 @@ public enum Probe {
         "--no-session-persistence",
         "--strict-mcp-config",
     ]
+
+    // MARK: 実行
+
+    /// コマンドを1回実行し，標準出力を返す．起動できない場合と時間切れの場合は nil．
+    /// 終了コードは見ない（利用枠の上限に達したときなど，0以外で終わっても `rate_limit_event` が
+    /// 出力されていれば読み取りに回すため）．値を読み取れたかどうかは `parse` の結果で決まる．
+    /// 終わるまで戻らないため，メインスレッドの外で呼ぶ．
+    public static func run(
+        executable: String, arguments: [String] = Probe.arguments, timeout: Double = Probe.timeout
+    ) -> Data? {
+        let fileManager = FileManager.default
+        // 標準出力は一時ファイルで受ける（パイプと違い，読み手が詰まって止まることがない）
+        let outputURL = fileManager.temporaryDirectory
+            .appendingPathComponent("zanryo-probe-\(UUID().uuidString).out")
+        guard fileManager.createFile(atPath: outputURL.path, contents: nil),
+              let output = try? FileHandle(forWritingTo: outputURL)
+        else { return nil }
+        defer {
+            try? output.close()
+            try? fileManager.removeItem(at: outputURL)
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        // 作業ディレクトリの設定や CLAUDE.md を拾わないよう，一時ディレクトリで動かす
+        process.currentDirectoryURL = fileManager.temporaryDirectory
+        process.standardInput = FileHandle.nullDevice  // 標準入力は閉じる
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+        guard (try? process.run()) != nil else { return nil }
+
+        if finished.wait(timeout: .now() + timeout) == .timedOut {
+            process.terminate()
+            if finished.wait(timeout: .now() + 2) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                finished.wait()
+            }
+            return nil
+        }
+        return try? Data(contentsOf: outputURL)
+    }
 
     // MARK: 出力の読み取り
 
@@ -69,7 +113,7 @@ public enum Probe {
     /// - Parameters:
     ///   - latestSessionActivity: セッション記録（`*.jsonl`）の最も新しい更新時刻．無ければ nil
     ///   - statuslineUpdatedAt: ステータスライン由来の `updated_at`
-    ///   - lastSucceededAt: 前回の問い合わせが成功した時刻
+    ///   - lastSucceededAt: 前回の問い合わせが成功した（値を読み取れた）時刻
     ///   - lastStartedAt: 前回の問い合わせを始めた時刻
     public static func shouldProbe(
         now: Double, latestSessionActivity: Double?, statuslineUpdatedAt: Double?,

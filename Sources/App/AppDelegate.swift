@@ -116,8 +116,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 lastSucceededAt: model.state.probedAt, lastStartedAt: lastProbeStartedAt)
             else { return }
             lastProbeStartedAt = now
-            // 失敗や読めない出力は黙って無視し，今の値を維持する
-            guard let output = await Self.background({ ProbeRunner.run(executable: executable) }),
+            // 成功かどうかは，値を読み取れたかどうかで決める（終了コードは見ない）．
+            // 読み取れなければ黙って無視し，今の値を維持する
+            guard let output = await Self.background({ Probe.run(executable: executable) }),
                   let snapshot = Probe.parse(output)
             else { return }
             model.state.applyProbe(snapshot, at: Date().timeIntervalSince1970)

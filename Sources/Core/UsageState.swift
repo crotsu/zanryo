@@ -6,7 +6,7 @@ public struct UsageState: Equatable, Sendable {
     public var sevenDay: RateWindow?
     /// これまでに読んだ `updated_at` のうち最も新しいもの
     public var updatedAt: Double?
-    /// 問い合わせ（仕様書 6.5）が最後に成功した時刻
+    /// 問い合わせ（仕様書 6.5）が最後に成功した（値を読み取れた）時刻
     public var probedAt: Double?
 
     /// 最終更新時刻．ステータスライン由来（`updatedAt`）と問い合わせ由来（`probedAt`）の新しい方．
