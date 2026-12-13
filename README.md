@@ -1,6 +1,6 @@
 # zanryo
 
-Claude Codeの利用枠（5時間枠と週枠）の残量を，macOSのメニューバーに表示するアプリ．
+Claude Codeの利用枠（5時間枠と週枠）の残量を，macOSのデスクトップに常時表示する小さなウィンドウで示すアプリ．
 
 ```
 5h 76% 週 59%
@@ -32,16 +32,18 @@ scripts/build-app.sh
 ## 導入手順
 
 1. リポジトリを取得し，`scripts/build-app.sh` を実行する．
-2. できた `build/zanryo.app` を `~/Applications` に置いて起動する．メニューバーに `5h -- 週 --` と出る．
+2. できた `build/zanryo.app` を `~/Applications` に置いて起動する．画面の右上（メニューバーのすぐ下）に `5h -- 週 --` と書かれた小さなウィンドウが出る．
 3. `~/.claude/statusline-command.sh` のバックアップを取り，`input=$(cat)` の行の直後に [scripts/record-snippet.sh](scripts/record-snippet.sh) の中身を貼り付ける．
 4. Claude Codeで1回やり取りすると，表示が始まる．
-5. ログイン時に起動したい場合は，メニューの「ログイン時に起動」を選ぶ．
+5. ログイン時に起動したい場合は，ウィンドウをクリックして「ログイン時に起動」を選ぶ．
 
 手順3の断片は，入力のJSONを `$input` という変数に読み込んでいるスクリプトを前提にしている．変数名が違う場合は合わせる．
 
 ## 表示
 
-- メニューバー: 残量を `5h 76% 週 59%` の形で出す．残量20%以下は赤，50%以下は黄．
+- ウィンドウ: 残量を `5h 76% 週 59%` の形で出す．残量20%以下は赤，50%以下は黄．常に手前にあり，すべての操作スペースに出る．
+- ドラッグで移動でき，位置は次回の起動でも保たれる．保存した位置が画面の外になる場合は，右上の初期位置に戻る．
+- クリック（または右クリック）で詳細と「ログイン時に起動」「終了」が出る．
 - 値をまだ受け取っていない枠は `--`，リセット時刻を過ぎた枠は 100% と出す．
 - 週の消費ペース: 残量 ÷ 残り日数（1日あたり使える量）が 12%以上なら ○，6〜12%なら △，6%未満なら ×．
 
@@ -65,12 +67,14 @@ echo "{\"updated_at\": $now, \"rate_limits\": {\"five_hour\": {\"used_percentage
 mv /tmp/zanryo-data/tmp.json /tmp/zanryo-data/latest.json
 ```
 
+ウィンドウの位置は UserDefaults（`com.github.crotsu.zanryo`）に保存される．導入済みのものと設定を分けて試すには，環境変数 `ZANRYO_DEFAULTS_SUITE` に別の名前（例: `com.github.crotsu.zanryo.dev`）を指定する．
+
 ## 構成
 
 | 場所 | 内容 |
 |---|---|
-| `Sources/Core` | JSONの読み取り，値の採用規則，残量とペースの計算，表示文字列の整形（UIに依存しない） |
-| `Sources/App` | メニューバー表示，ファイル監視，タイマー，ログイン時起動 |
+| `Sources/Core` | JSONの読み取り，値の採用規則，残量とペースの計算，表示文字列の整形，ウィンドウの位置の計算（UIに依存しない） |
+| `Sources/App` | 常時表示ウィンドウ，ファイル監視，タイマー，ログイン時起動 |
 | `Tests/CoreTests` | Core の単体テスト |
 | `scripts/build-app.sh` | `.app` の組み立て |
 | `scripts/record-snippet.sh` | ステータスラインスクリプトに足す記録用の断片 |

@@ -13,7 +13,8 @@ final class Model: ObservableObject {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let model = Model()
-    private var statusItem: NSStatusItem!
+    private var window: BadgeWindow!
+    private let menu = NSMenu()
     private var panelHost: NSHostingView<PanelView>!
     private var loginItem: NSMenuItem!
     private var watcher: DispatchSourceFileSystemObject?
@@ -28,10 +29,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .appendingPathComponent("zanryo", isDirectory: true)
     }()
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    /// ウィンドウの位置の保存先．環境変数 ZANRYO_DEFAULTS_SUITE で切り替えられる（検証用）．
+    private let defaults: UserDefaults = {
+        if let suite = ProcessInfo.processInfo.environment["ZANRYO_DEFAULTS_SUITE"], !suite.isEmpty,
+           let defaults = UserDefaults(suiteName: suite) {
+            return defaults
+        }
+        return .standard
+    }()
+    private static let originKey = "windowOrigin"
 
-        let menu = NSMenu()
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        window = BadgeWindow(size: BadgeView.fittingSize)
+        window.badge.onClick = { [weak self] in self?.showMenu() }
+        window.badge.onMoved = { [weak self] in self?.saveOrigin() }
+
         menu.delegate = self
         panelHost = NSHostingView(rootView: PanelView(model: model))
         let panelItem = NSMenuItem()
@@ -42,9 +54,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loginItem.target = self
         menu.addItem(loginItem)
         menu.addItem(NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-        statusItem.menu = menu
 
         refresh()
+        placeWindow(saved: savedOrigin())
+        window.orderFrontRegardless()
+        // 画面の構成が変わってウィンドウが画面の外になったら，初期位置に戻す
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.placeWindow(saved: self.window.frame.origin)
+            }
+        }
         startWatching()
         // 1分ごとに再描画する．メニューを開いている間も動くよう common モードに登録する．
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
@@ -62,12 +84,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             model.state.apply(snapshot)
         }
         model.now = Date().timeIntervalSince1970
-        statusItem.button?.attributedTitle = menuBarTitle()
+        window.badge.setTitle(title())
         panelHost.frame.size = panelHost.fittingSize
     }
 
-    private func menuBarTitle() -> NSAttributedString {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize, weight: .regular)
+    private func title() -> NSAttributedString {
+        let font = BadgeView.font
         let title = NSMutableAttributedString()
         for segment in Display.menuBarSegments(model.state, now: model.now) {
             if title.length > 0 {
@@ -75,7 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             var attributes: [NSAttributedString.Key: Any] = [.font: font]
             switch segment.level {
-            case .normal: break  // 色を指定せず，メニューバーの標準の色に任せる
+            case .normal: attributes[.foregroundColor] = NSColor.labelColor
             case .warning: attributes[.foregroundColor] = NSColor.systemYellow
             case .critical: attributes[.foregroundColor] = NSColor.systemRed
             }
@@ -98,7 +120,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         watcher = source
     }
 
+    // MARK: ウィンドウの位置
+
+    private func savedOrigin() -> NSPoint? {
+        guard let values = defaults.array(forKey: Self.originKey) as? [Double], values.count == 2 else { return nil }
+        return NSPoint(x: values[0], y: values[1])
+    }
+
+    private func saveOrigin() {
+        let origin = window.frame.origin
+        defaults.set([Double(origin.x), Double(origin.y)], forKey: Self.originKey)
+    }
+
+    /// 位置を決める．saved が無いか画面の外なら，メイン画面の右上に置く．
+    private func placeWindow(saved: NSPoint?) {
+        let screens = NSScreen.screens
+        guard let main = screens.first else { return }
+        window.setFrameOrigin(WindowPlacement.resolveOrigin(
+            saved: saved,
+            windowSize: window.frame.size,
+            screenFrames: screens.map(\.frame),
+            mainVisibleFrame: main.visibleFrame
+        ))
+    }
+
     // MARK: メニュー
+
+    /// 詳細パネル（メニュー）をウィンドウのすぐ下に開く．
+    private func showMenu() {
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: window.badge)
+    }
 
     func menuWillOpen(_ menu: NSMenu) {
         refresh()
