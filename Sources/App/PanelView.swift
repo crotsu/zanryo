@@ -49,19 +49,22 @@ private struct WindowSection: View {
     let resetText: (Double, TimeZone) -> String
 
     var body: some View {
-        let remaining = Display.remainingPercent(window, now: now)
+        let used = Display.usedPercent(window, now: now)
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(title).font(.headline)
                 Spacer()
-                Text("残り \(Display.percentText(remaining))").monospacedDigit()
+                Text("使用率 \(Display.percentText(used))").monospacedDigit()
             }
             // ProgressView はメニューの中で色が付かないことがあるため，自前で描く．
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
                     Capsule().fill(.quaternary)
-                    Capsule().fill(tint(Display.level(remaining: remaining)))
-                        .frame(width: geometry.size.width * Display.remainingFraction(window, now: now))
+                    // 色はメニューバーのバーと同じ（使用率50%以下は緑，75%以下は黄，それを超えると赤）
+                    if let color = Display.gaugeColor(used: used) {
+                        Capsule().fill(Color(nsColor: GaugePalette.fill(color)))
+                            .frame(width: Display.gaugeFillWidth(used: used, width: geometry.size.width))
+                    }
                 }
             }
             .frame(height: 6)
@@ -78,14 +81,6 @@ private struct WindowSection: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
-        }
-    }
-
-    private func tint(_ level: Level) -> Color {
-        switch level {
-        case .normal: .accentColor
-        case .warning: .yellow
-        case .critical: .red
         }
     }
 }

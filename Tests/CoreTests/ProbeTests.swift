@@ -354,7 +354,7 @@ func approx(_ window: RateWindow?, _ used: Double, _ resetsAt: Double) -> Bool {
             // 読み取れたので成功として扱い，表示に反映される
             var state = UsageState(fiveHour: RateWindow(usedPercentage: 60, resetsAt: 1_797_178_200))
             state.applyProbe(snapshot!, at: 1_797_170_000)
-            #expect(Display.remainingPercent(state.fiveHour, now: 1_797_170_000) == 0)
+            #expect(Display.usedPercent(state.fiveHour, now: 1_797_170_000) == 100)
             #expect(state.probedAt == 1_797_170_000)
         }
     }
