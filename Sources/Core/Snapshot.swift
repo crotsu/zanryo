@@ -53,7 +53,7 @@ public struct Snapshot: Equatable, Sendable {
         return RateWindow(usedPercentage: used, resetsAt: resets)
     }
 
-    private static func number(_ value: Any?) -> Double? {
+    static func number(_ value: Any?) -> Double? {
         // 真偽値は NSNumber として数値に変換できてしまうため除く．
         guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
         let d = n.doubleValue
