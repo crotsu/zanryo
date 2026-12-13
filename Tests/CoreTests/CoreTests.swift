@@ -87,10 +87,10 @@ private func window(_ used: Double, _ resetsIn: Double) -> RateWindow {
     @Test func メニューバーの文字列() {
         // 残量 63% / 34% は，使用率 37% / 66% と表示する
         let state = UsageState(fiveHour: window(37, 3600), sevenDay: window(66, 3 * 86400))
-        #expect(Display.menuBarSegments(state, now: now).map(\.text).joined(separator: " ") == "5h 37% 週 66%")
+        #expect(Display.menuBarSegments(state, now: now).map(\.text).joined(separator: " ") == "5h 37 週 66")
         #expect(Display.menuBarSegments(UsageState(), now: now).map(\.text) == ["5h --", "週 --"])
         #expect(Display.menuBarSegments(state, now: now).map(\.label) == ["5h", "週"])
-        #expect(Display.menuBarSegments(state, now: now).map(\.value) == ["37%", "66%"])
+        #expect(Display.menuBarSegments(state, now: now).map(\.value) == ["37", "66"])
         #expect(Display.menuBarSegments(state, now: now).map(\.used) == [37, 66])
         // 色と塗る割合は枠ごとに決まる
         #expect(Display.menuBarSegments(state, now: now).map(\.color) == [.green, .yellow])
@@ -105,12 +105,94 @@ private func window(_ used: Double, _ resetsIn: Double) -> RateWindow {
         let empty = Display.menuBarSegments(UsageState(), now: now)
         #expect(empty.map(\.color) == [nil, nil])
         #expect(empty.map(\.fillFraction) == [0, 0])
-        // リセット済みの枠は使用率0%（塗りなし，文字は 0%）
+        // リセット済みの枠は使用率0%（塗りなし，文字は 0）
         let reset = Display.menuBarSegments(
             UsageState(fiveHour: window(90, -1), sevenDay: window(100, 0)), now: now)
-        #expect(reset.map(\.value) == ["0%", "0%"])
+        #expect(reset.map(\.value) == ["0", "0"])
         #expect(reset.map(\.color) == [.green, .green])
         #expect(reset.map(\.fillFraction) == [0, 0])
+    }
+
+    @Test func メニューバーの数字は百分率の記号を省く() {
+        #expect(Display.menuBarValueText(nil) == "--")
+        for used in [0, 2, 9, 10, 39, 94, 99, 100] {
+            #expect(Display.menuBarValueText(used) == "\(used)")
+        }
+        // パネルと通知は「%」を付けたまま
+        #expect(Display.percentText(100) == "100%")
+        let state = UsageState(fiveHour: window(100, 3600), sevenDay: window(9, 3 * 86400))
+        #expect(Display.menuBarSegments(state, now: now).map(\.text) == ["5h 100", "週 9"])
+    }
+}
+
+// MARK: - 区画の中の詰め方
+
+@Suite struct SegmentFitTests {
+    let normal = Display.SegmentFit(padding: 3, labelGap: 2, kern: 0, scale: 1)
+    let tightest = Display.SegmentFit(padding: 1.5, labelGap: 1, kern: -0.5, scale: 1)
+    /// 数字1文字の幅
+    let digit = 6.0
+    let label = 11.0
+    /// 区画の幅は2桁の数字に合わせる
+    var width: Double { normal.padding * 2 + label + normal.labelGap + digit * 2 }
+
+    func fit(digits: Int, digit: Double? = nil) -> Display.SegmentFit {
+        Display.segmentFit(
+            width: width, labelWidth: label, valueWidth: (digit ?? self.digit) * Double(digits),
+            valueLength: digits, normal: normal, tightest: tightest)
+    }
+
+    /// 詰めた後に文字が占める幅
+    func used(_ fit: Display.SegmentFit, digits: Int, digit: Double? = nil) -> Double {
+        let value = (digit ?? self.digit) * Double(digits)
+        return fit.padding * 2 + label + fit.labelGap + value * fit.scale + fit.kern * Double(digits - 1)
+    }
+
+    @Test func 二桁までは詰めない() {
+        #expect(fit(digits: 2) == normal)
+        // 1桁は余るだけで，何も変えない（数字は右寄せ）
+        #expect(fit(digits: 1) == normal)
+        #expect(used(fit(digits: 1), digits: 1) < width)
+    }
+
+    @Test func 百は隙間と余白と字間の順に詰める() {
+        // 入らない分は 6．隙間で 1，余白で 3，字間で 1 詰め，残り 1 は文字を小さくする
+        let result = fit(digits: 3)
+        #expect(result.labelGap == 1)
+        #expect(result.padding == 1.5)
+        #expect(result.kern == -0.5)
+        #expect(abs(result.scale - 17.0 / 18.0) < 1e-9)
+        // 区画の幅ちょうどに収まる
+        #expect(abs(used(result, digits: 3) - width) < 1e-9)
+    }
+
+    @Test func 足りる分だけ詰める() {
+        // 幅 30 に入る数字の幅は 11．入らない分が 0.5 なら，隙間だけを 0.5 詰める
+        let small = Display.segmentFit(
+            width: 30, labelWidth: 11, valueWidth: 11.5, valueLength: 3, normal: normal, tightest: tightest)
+        #expect(small == Display.SegmentFit(padding: 3, labelGap: 1.5, kern: 0, scale: 1))
+        // 入らない分が 2 なら，隙間を 1，余白を左右 0.5 ずつ詰める
+        let middle = Display.segmentFit(
+            width: 30, labelWidth: 11, valueWidth: 13, valueLength: 3, normal: normal, tightest: tightest)
+        #expect(middle == Display.SegmentFit(padding: 2.5, labelGap: 1, kern: 0, scale: 1))
+        // 入らない分が 4.6 なら，字間を 0.3 ずつ詰め，文字は小さくしない
+        let kerned = Display.segmentFit(
+            width: 30, labelWidth: 11, valueWidth: 15.6, valueLength: 3, normal: normal, tightest: tightest)
+        #expect(kerned.padding == 1.5)
+        #expect(kerned.labelGap == 1)
+        #expect(abs(kerned.kern + 0.3) < 1e-9)
+        #expect(kerned.scale == 1)
+    }
+
+    @Test func 下限より詰めない() {
+        // 数字が広くても，隙間・余白・字間は下限で止まり，残りは文字の大きさで収める
+        let result = fit(digits: 3, digit: 9)
+        #expect(result.padding == tightest.padding)
+        #expect(result.labelGap == tightest.labelGap)
+        #expect(result.kern == tightest.kern)
+        #expect(result.scale < 1)
+        #expect(result.scale > 0)
+        #expect(abs(used(result, digits: 3, digit: 9) - width) < 1e-9)
     }
 }
 

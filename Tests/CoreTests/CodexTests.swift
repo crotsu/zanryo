@@ -163,30 +163,30 @@ private func codexWindow(_ used: Double, _ resetsIn: Double, minutes: Double) ->
     @Test func 枠が1つならラベルはCx() {
         let state = CodexState(windows: [codexWindow(2, 500_000, minutes: 10080)], fetchedAt: now)
         let segments = Codex.menuBarSegments(state, now: now)
-        #expect(segments.map(\.text) == ["Cx 2%"])
+        #expect(segments.map(\.text) == ["Cx 2"])
         #expect(segments.first?.color == .green)
         // 5時間枠だけの場合も同じ
         let five = CodexState(windows: [codexWindow(60, 6000, minutes: 300)], fetchedAt: now)
-        #expect(Codex.menuBarSegments(five, now: now).map(\.text) == ["Cx 60%"])
+        #expect(Codex.menuBarSegments(five, now: now).map(\.text) == ["Cx 60"])
     }
 
     @Test func 枠が2つなら枠の長さで区別できるラベル() {
         let state = CodexState(
             windows: [codexWindow(12, 6000, minutes: 300), codexWindow(3, 500_000, minutes: 10080)],
             fetchedAt: now)
-        #expect(Codex.menuBarSegments(state, now: now).map(\.text) == ["C5h 12%", "C週 3%"])
+        #expect(Codex.menuBarSegments(state, now: now).map(\.text) == ["C5h 12", "C週 3"])
         let other = CodexState(
             windows: [codexWindow(80, 6000, minutes: 180), codexWindow(51, 500_000, minutes: 43200)],
             fetchedAt: now)
         let segments = Codex.menuBarSegments(other, now: now)
-        #expect(segments.map(\.text) == ["C3h 80%", "C30d 51%"])
+        #expect(segments.map(\.text) == ["C3h 80", "C30d 51"])
         #expect(segments.map(\.color) == [.red, .yellow])
     }
 
     @Test func リセット時刻を過ぎた枠は使用率0() {
         let state = CodexState(windows: [codexWindow(90, -1, minutes: 10080)], fetchedAt: now - 1000)
         let segments = Codex.menuBarSegments(state, now: now)
-        #expect(segments.map(\.text) == ["Cx 0%"])
+        #expect(segments.map(\.text) == ["Cx 0"])
         #expect(segments.first?.fillFraction == 0)
     }
 
