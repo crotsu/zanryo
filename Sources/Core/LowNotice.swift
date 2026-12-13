@@ -30,15 +30,8 @@ public struct LowNotice: Equatable, Sendable {
             case .fiveHour: state.fiveHour
             case .sevenDay: state.sevenDay
             }
-            // 値が無い枠と，リセット時刻を過ぎた枠（使用率0%扱い）では通知しない
-            guard let window, !Display.isReset(window, now: now),
-                  let used = Display.usedPercent(window, now: now),
-                  used >= threshold
+            guard let window, let used = usedIfDue(window, now: now, lastNotified: notified[kind])
             else { return nil }
-            // 同じ枠（採用規則と同じく，resets_at が60秒を超えて後でなければ同じ枠）では1回だけ
-            if let last = notified[kind], window.resetsAt - last <= UsageState.sameWindowTolerance {
-                return nil
-            }
             let title = switch kind {
             case .fiveHour: "5時間枠の使用率が\(threshold)%を超えました"
             case .sevenDay: "週枠の使用率が\(threshold)%を超えました"
@@ -48,5 +41,20 @@ public struct LowNotice: Equatable, Sendable {
                 kind: kind, resetsAt: window.resetsAt, title: title,
                 body: "使用率 \(Display.percentText(used))．リセットまで \(time)")
         }
+    }
+
+    /// 1つの枠について，いま通知すべきなら使用率（整数%）を返す（Claude Code と Codex で共通の規則）．
+    /// - Parameter lastNotified: その枠で最後に通知した枠の `resets_at`
+    static func usedIfDue(_ window: RateWindow, now: Double, lastNotified: Double?) -> Int? {
+        // 値が無い枠と，リセット時刻を過ぎた枠（使用率0%扱い）では通知しない
+        guard !Display.isReset(window, now: now),
+              let used = Display.usedPercent(window, now: now),
+              used >= threshold
+        else { return nil }
+        // 同じ枠（採用規則と同じく，resets_at が60秒を超えて後でなければ同じ枠）では1回だけ
+        if let last = lastNotified, window.resetsAt - last <= UsageState.sameWindowTolerance {
+            return nil
+        }
+        return used
     }
 }

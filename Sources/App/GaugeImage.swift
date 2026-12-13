@@ -29,6 +29,8 @@ enum GaugeImage {
     static let height: CGFloat = 16
     /// 区画の間の隙間
     static let gap: CGFloat = 3
+    /// 区画のまとまり（Claude Code と Codex）の間の隙間．区画の間より少し広くして，別のものだと分かるようにする
+    static let groupGap: CGFloat = 7
     /// 区画の左右の余白
     static let padding: CGFloat = 3
     /// 枠の名前と数字の間の最小の隙間
@@ -51,18 +53,38 @@ enum GaugeImage {
         padding + width(of: label) + labelGap + width(of: "100%") + padding
     }
 
+    /// 全体の幅．
+    static func totalWidth(groups: [[MenuBarSegment]]) -> CGFloat {
+        layout(groups: groups).last.map { $0.rect.maxX } ?? 0
+    }
+
+    /// 区画を左から並べたときの位置．まとまりの中は `gap`，まとまりの間は `groupGap` を空ける．
+    private static func layout(groups: [[MenuBarSegment]]) -> [(segment: MenuBarSegment, rect: NSRect)] {
+        var result: [(segment: MenuBarSegment, rect: NSRect)] = []
+        var x: CGFloat = 0
+        for group in groups where !group.isEmpty {
+            if !result.isEmpty { x += groupGap - gap }
+            for segment in group {
+                let width = segmentWidth(label: segment.label)
+                result.append((segment, NSRect(x: x, y: 0, width: width, height: height)))
+                x += width + gap
+            }
+        }
+        return result
+    }
+
     /// 画像を作る．
-    /// - Parameter dark: メニューバーが暗い外観か（文字が白になる外観か）
-    static func make(segments: [MenuBarSegment], dark: Bool) -> NSImage {
-        let widths = segments.map { segmentWidth(label: $0.label) }
-        let total = widths.reduce(0, +) + gap * CGFloat(max(segments.count - 1, 0))
+    /// - Parameters:
+    ///   - groups: 区画のまとまり（Claude Code の区画，Codex の区画）．空のまとまりは詰める
+    ///   - dark: メニューバーが暗い外観か（文字が白になる外観か）
+    static func make(groups: [[MenuBarSegment]], dark: Bool) -> NSImage {
+        let items = layout(groups: groups)
+        let total = totalWidth(groups: groups)
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         let image = NSImage(size: NSSize(width: total, height: height), flipped: false) { _ in
             let draw = {
-                var x: CGFloat = 0
-                for (segment, width) in zip(segments, widths) {
-                    drawSegment(segment, in: NSRect(x: x, y: 0, width: width, height: height), dark: dark)
-                    x += width + gap
+                for item in items {
+                    drawSegment(item.segment, in: item.rect, dark: dark)
                 }
             }
             // システムの色（緑・黄・赤）を，指定した外観の色として解決する
@@ -75,7 +97,7 @@ enum GaugeImage {
         }
         // 色をそのまま出す（テンプレート画像にすると単色になる）
         image.isTemplate = false
-        image.accessibilityDescription = segments.map(\.text).joined(separator: " ")
+        image.accessibilityDescription = items.map(\.segment.text).joined(separator: " ")
         return image
     }
 

@@ -8,12 +8,14 @@ import ZanryoCore
 final class LowNotifier: NSObject, UNUserNotificationCenterDelegate {
     private static let enabledKey = "notifyWhenLow"
     private static func notifiedKey(_ kind: WindowKind) -> String { "notifiedResetsAt.\(kind.rawValue)" }
+    /// Codex の枠の通知済みの記録．Claude Code の枠とは別のキーにする
+    private static func codexNotifiedKey(_ kind: CodexWindowKind) -> String { "codexNotifiedResetsAt.\(kind.key)" }
 
     private let defaults = UserDefaults.standard
     /// 通知の送り先．nil のときは許可を求めず，送信もしない．
     private let center: UNUserNotificationCenter?
-    /// 送信の結果を待っている枠（同じ通知を重ねて送らないため）
-    private var sending: Set<WindowKind> = []
+    /// 送信の結果を待っている通知の識別子（同じ通知を重ねて送らないため）
+    private var sending: Set<String> = []
 
     override init() {
         // 環境変数 ZANRYO_DISABLE_NOTIFICATIONS=1 で送信を止められる（検証用）．
@@ -40,29 +42,46 @@ final class LowNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// 出すべき通知があれば送る．許可されていない場合は何もしない．
-    func check(state: UsageState, now: Double) {
-        guard let center else { return }
+    func check(state: UsageState, codex: CodexState?, now: Double) {
+        guard center != nil else { return }
         var notified: [WindowKind: Double] = [:]
         for kind in WindowKind.allCases {
             notified[kind] = defaults.object(forKey: Self.notifiedKey(kind)) as? Double
         }
-        let pending = LowNotice.pending(state: state, now: now, enabled: isEnabled, notified: notified)
-        for notice in pending where !sending.contains(notice.kind) {
-            sending.insert(notice.kind)
-            Task {
-                defer { sending.remove(notice.kind) }
-                let status = await center.notificationSettings().authorizationStatus
-                guard status == .authorized || status == .provisional else { return }
-                let content = UNMutableNotificationContent()
-                content.title = notice.title
-                content.body = notice.body
-                content.sound = .default
-                let request = UNNotificationRequest(
-                    identifier: "low.\(notice.kind.rawValue)", content: content, trigger: nil)
-                guard (try? await center.add(request)) != nil else { return }
-                // 送れたときだけ通知済みとして記録する
-                defaults.set(notice.resetsAt, forKey: Self.notifiedKey(notice.kind))
-            }
+        for notice in LowNotice.pending(state: state, now: now, enabled: isEnabled, notified: notified) {
+            send(
+                identifier: "low.\(notice.kind.rawValue)", title: notice.title, body: notice.body,
+                resetsAt: notice.resetsAt, notifiedKey: Self.notifiedKey(notice.kind))
+        }
+
+        var codexNotified: [CodexWindowKind: Double] = [:]
+        for kind in Set((codex?.windows ?? []).map(\.kind)) {
+            codexNotified[kind] = defaults.object(forKey: Self.codexNotifiedKey(kind)) as? Double
+        }
+        let codexPending = Codex.pendingNotices(
+            state: codex, now: now, enabled: isEnabled, notified: codexNotified)
+        for notice in codexPending {
+            send(
+                identifier: "low.codex.\(notice.kind.key)", title: notice.title, body: notice.body,
+                resetsAt: notice.resetsAt, notifiedKey: Self.codexNotifiedKey(notice.kind))
+        }
+    }
+
+    /// 通知を1件送り，送れたときだけ通知済みとして記録する．
+    private func send(identifier: String, title: String, body: String, resetsAt: Double, notifiedKey: String) {
+        guard let center, !sending.contains(identifier) else { return }
+        sending.insert(identifier)
+        Task {
+            defer { sending.remove(identifier) }
+            let status = await center.notificationSettings().authorizationStatus
+            guard status == .authorized || status == .provisional else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+            guard (try? await center.add(request)) != nil else { return }
+            defaults.set(resetsAt, forKey: notifiedKey)
         }
     }
 
