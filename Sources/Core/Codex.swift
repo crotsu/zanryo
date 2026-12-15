@@ -343,7 +343,7 @@ public enum Codex {
             let used = Display.usedPercent(item.window, now: now)
             return MenuBarSegment(
                 label: single ? "Cx" : "C\(item.kind.shortName)",
-                value: Display.percentText(used), used: used)
+                value: Display.menuBarValueText(used), used: used)
         }
     }
 

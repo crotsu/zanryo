@@ -33,24 +33,49 @@ enum GaugeImage {
     static let groupGap: CGFloat = 7
     /// 区画の左右の余白
     static let padding: CGFloat = 3
-    /// 枠の名前と数字の間の最小の隙間
+    /// 枠の名前と数字の間の隙間
     static let labelGap: CGFloat = 2
     /// 角の丸み
     static let cornerRadius: CGFloat = 4
+    /// 文字の大きさ
+    static let fontSize: CGFloat = 10
 
-    static var font: NSFont { .monospacedDigitSystemFont(ofSize: 11, weight: .medium) }
+    /// 数字が区画に入らないとき（100）に詰めてよい下限．
+    static let tightest = Display.SegmentFit(padding: 1.5, labelGap: 1, kern: -0.5, scale: 1)
+
+    static var font: NSFont { font(scale: 1) }
+
+    private static func font(scale: CGFloat) -> NSFont {
+        .monospacedDigitSystemFont(ofSize: fontSize * scale, weight: .medium)
+    }
 
     private static var attributes: [NSAttributedString.Key: Any] {
         [.font: font, .foregroundColor: GaugePalette.text]
     }
 
-    private static func width(of string: String) -> CGFloat {
-        ceil((string as NSString).size(withAttributes: attributes).width)
+    private static func rawWidth(of string: String) -> CGFloat {
+        (string as NSString).size(withAttributes: attributes).width
     }
 
-    /// 区画の幅．数字が最も広い「100%」のときの幅に固定し，使用率が変わっても幅が変わらないようにする．
+    private static func width(of string: String) -> CGFloat {
+        ceil(rawWidth(of: string))
+    }
+
+    /// 区画の幅．2桁の数字が入る幅に固定し，使用率が変わっても幅が変わらないようにする．
+    /// 3桁（100）のときは，区画の幅を変えずに中を詰める（`fit`）．
     static func segmentWidth(label: String) -> CGFloat {
-        padding + width(of: label) + labelGap + width(of: "100%") + padding
+        padding + width(of: label) + labelGap + width(of: "00") + padding
+    }
+
+    /// 区画の中での文字の詰め方．2桁までは通常の余白のまま．
+    static func fit(_ segment: MenuBarSegment) -> Display.SegmentFit {
+        Display.segmentFit(
+            width: segmentWidth(label: segment.label),
+            labelWidth: rawWidth(of: segment.label),
+            valueWidth: rawWidth(of: segment.value),
+            valueLength: segment.value.count,
+            normal: Display.SegmentFit(padding: padding, labelGap: labelGap, kern: 0, scale: 1),
+            tightest: tightest)
     }
 
     /// 全体の幅．
@@ -117,11 +142,20 @@ enum GaugeImage {
         NSGraphicsContext.restoreGraphicsState()
 
         // 文字はバーの上に重ねる．枠の名前は左寄せ，数字は右寄せ（桁が変わっても位置が揺れない）
+        let fit = fit(segment)
         let label = NSAttributedString(string: segment.label, attributes: attributes)
-        let value = NSAttributedString(string: segment.value, attributes: attributes)
+        let value = NSMutableAttributedString(
+            string: segment.value,
+            attributes: [.font: font(scale: fit.scale), .foregroundColor: GaugePalette.text])
+        // 字間は文字の後ろに付くので，最後の文字には付けない（右端が揃うようにする）
+        if fit.kern != 0, value.length > 1 {
+            value.addAttribute(.kern, value: fit.kern, range: NSRange(location: 0, length: value.length - 1))
+        }
         let labelSize = label.size()
         let valueSize = value.size()
-        label.draw(at: NSPoint(x: rect.minX + padding, y: rect.midY - labelSize.height / 2))
-        value.draw(at: NSPoint(x: rect.maxX - padding - valueSize.width, y: rect.midY - valueSize.height / 2))
+        label.draw(at: NSPoint(x: rect.minX + fit.padding, y: rect.midY - labelSize.height / 2))
+        // 小さくした数字も，枠の名前と同じベースラインに置く
+        let valueY = rect.midY - labelSize.height / 2 + (font(scale: fit.scale).descender - font.descender)
+        value.draw(at: NSPoint(x: rect.maxX - fit.padding - valueSize.width, y: valueY))
     }
 }

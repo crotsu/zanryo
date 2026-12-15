@@ -32,12 +32,12 @@ public struct Pace: Equatable, Sendable {
 public struct MenuBarSegment: Equatable, Sendable {
     /// 枠の名前（"5h"，"週"）
     public var label: String
-    /// 使用率の文字（"37%"，"--"）
+    /// 使用率の文字．メニューバーでは「%」を省く（"37"，"--"）
     public var value: String
     /// 使用率（整数%）．値が無い枠は nil
     public var used: Int?
 
-    /// 読み上げなどに使う1行の文字列（例: "5h 37%"）
+    /// 読み上げなどに使う1行の文字列（例: "5h 37"）
     public var text: String { "\(label) \(value)" }
     /// バーの色．値が無い枠は nil（バーなし）
     public var color: GaugeColor? { Display.gaugeColor(used: used) }
@@ -61,6 +61,11 @@ public enum Display {
 
     public static func percentText(_ percent: Int?) -> String {
         percent.map { "\($0)%" } ?? "--"
+    }
+
+    /// メニューバーに出す使用率の文字．幅を詰めるため「%」を省く（"37"，"--"）．
+    public static func menuBarValueText(_ percent: Int?) -> String {
+        percent.map { "\($0)" } ?? "--"
     }
 
     // MARK: 使用率バー
@@ -94,8 +99,67 @@ public enum Display {
     public static func menuBarSegments(_ state: UsageState, now: Double) -> [MenuBarSegment] {
         [("5h", state.fiveHour), ("週", state.sevenDay)].map { label, window in
             let used = usedPercent(window, now: now)
-            return MenuBarSegment(label: label, value: percentText(used), used: used)
+            return MenuBarSegment(label: label, value: menuBarValueText(used), used: used)
         }
+    }
+
+    /// 区画の中での文字の詰め方．
+    public struct SegmentFit: Equatable, Sendable {
+        /// 区画の左右の余白
+        public var padding: Double
+        /// 枠の名前と数字の間の隙間
+        public var labelGap: Double
+        /// 数字の字間に足す量（負の値で詰める）
+        public var kern: Double
+        /// 数字の文字の大きさの倍率（1 がそのまま）
+        public var scale: Double
+
+        public init(padding: Double, labelGap: Double, kern: Double, scale: Double) {
+            self.padding = padding
+            self.labelGap = labelGap
+            self.kern = kern
+            self.scale = scale
+        }
+    }
+
+    /// 区画の幅は2桁の数字に合わせて固定しているため，それより広い数字（100）はそのままでは入らない．
+    /// 入らない分を，枠の名前との隙間，左右の余白，数字の字間の順に，それぞれの下限まで詰める．
+    /// それでも入らない分だけ，数字の文字を小さくする．入るときは何も変えない．
+    /// - Parameters:
+    ///   - width: 区画の幅
+    ///   - labelWidth: 枠の名前の幅
+    ///   - valueWidth: 数字の幅（詰める前）
+    ///   - valueLength: 数字の文字数
+    ///   - normal: 通常の余白と隙間（`kern` は 0，`scale` は 1）
+    ///   - tightest: 詰めてよい下限（`scale` は使わない）
+    public static func segmentFit(
+        width: Double, labelWidth: Double, valueWidth: Double, valueLength: Int,
+        normal: SegmentFit, tightest: SegmentFit
+    ) -> SegmentFit {
+        var fit = normal
+        var over = labelWidth + valueWidth + normal.labelGap + normal.padding * 2 - width
+        guard over > 0 else { return fit }
+
+        let gapCut = min(over, max(normal.labelGap - tightest.labelGap, 0))
+        fit.labelGap -= gapCut
+        over -= gapCut
+
+        let paddingCut = min(over / 2, max(normal.padding - tightest.padding, 0))
+        fit.padding -= paddingCut
+        over -= paddingCut * 2
+
+        let joints = Double(max(valueLength - 1, 0))
+        if joints > 0 {
+            let kernCut = min(over / joints, max(normal.kern - tightest.kern, 0))
+            fit.kern -= kernCut
+            over -= kernCut * joints
+        }
+
+        // 残りは文字を小さくして収める（字間は倍率を掛けないので，文字の分だけを縮める）
+        if over > 1e-9, valueWidth > 0 {
+            fit.scale = max((valueWidth - over) / valueWidth, 0)
+        }
+        return fit
     }
 
     // MARK: 時間
