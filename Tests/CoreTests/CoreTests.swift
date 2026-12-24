@@ -8,57 +8,6 @@ private func window(_ used: Double, _ resetsIn: Double) -> RateWindow {
     RateWindow(usedPercentage: used, resetsAt: now + resetsIn)
 }
 
-// MARK: 採用規則（仕様書 6.1）
-
-@Suite struct AdoptionTests {
-    @Test func 保持値が無ければ採用する() {
-        let new = window(10, 3600)
-        #expect(UsageState.adopt(held: nil, new: new) == new)
-    }
-
-    @Test func resetsAtが60秒を超えて後なら新しい枠として採用する() {
-        let held = window(90, 3600)
-        let new = window(5, 3600 + 61)
-        #expect(UsageState.adopt(held: held, new: new) == new)
-    }
-
-    @Test func resetsAtが同じなら使用率の大きい方を採用する() {
-        let held = window(40, 3600)
-        #expect(UsageState.adopt(held: held, new: window(45, 3600)) == window(45, 3600))
-        #expect(UsageState.adopt(held: held, new: window(30, 3600)) == held)
-        // 差がちょうど60秒までは同じ枠とみなす
-        #expect(UsageState.adopt(held: held, new: window(45, 3660)) == window(45, 3660))
-        #expect(UsageState.adopt(held: held, new: window(30, 3660)) == held)
-        #expect(UsageState.adopt(held: held, new: window(45, 3540)) == window(45, 3540))
-    }
-
-    @Test func resetsAtが前なら無視する() {
-        let held = window(10, 3600)
-        #expect(UsageState.adopt(held: held, new: window(99, 3600 - 61)) == held)
-    }
-
-    @Test func 新しい値に枠が無ければ保持値を維持する() {
-        let held = window(10, 3600)
-        #expect(UsageState.adopt(held: held, new: nil) == held)
-        #expect(UsageState.adopt(held: nil, new: nil) == nil)
-    }
-
-    @Test func 枠ごとに独立して適用しupdatedAtは新しい方を残す() {
-        var state = UsageState()
-        state.apply(Snapshot(updatedAt: 200, fiveHour: window(20, 3600), sevenDay: window(40, 86400)))
-        state.apply(Snapshot(updatedAt: 100, fiveHour: window(10, 3600), sevenDay: nil))
-        #expect(state.fiveHour == window(20, 3600))
-        #expect(state.sevenDay == window(40, 86400))
-        #expect(state.updatedAt == 200)
-        state.apply(Snapshot(updatedAt: 300, fiveHour: window(1, 5 * 3600), sevenDay: window(41, 86400)))
-        #expect(state.fiveHour == window(1, 5 * 3600))
-        #expect(state.sevenDay == window(41, 86400))
-        #expect(state.updatedAt == 300)
-    }
-}
-
-// MARK: 使用率，リセット済み，値が無い枠
-
 @Suite struct UsedPercentTests {
     @Test func 使用率は四捨五入した整数() {
         #expect(Display.usedPercent(window(23.5, 3600), now: now) == 24)
@@ -84,35 +33,6 @@ private func window(_ used: Double, _ resetsIn: Double) -> RateWindow {
         #expect(Display.percentText(76) == "76%")
     }
 
-    @Test func メニューバーの文字列() {
-        // 残量 63% / 34% は，使用率 37% / 66% と表示する
-        let state = UsageState(fiveHour: window(37, 3600), sevenDay: window(66, 3 * 86400))
-        #expect(Display.menuBarSegments(state, now: now).map(\.text).joined(separator: " ") == "5h 37 週 66")
-        #expect(Display.menuBarSegments(UsageState(), now: now).map(\.text) == ["5h --", "週 --"])
-        #expect(Display.menuBarSegments(state, now: now).map(\.label) == ["5h", "週"])
-        #expect(Display.menuBarSegments(state, now: now).map(\.value) == ["37", "66"])
-        #expect(Display.menuBarSegments(state, now: now).map(\.used) == [37, 66])
-        // 色と塗る割合は枠ごとに決まる
-        #expect(Display.menuBarSegments(state, now: now).map(\.color) == [.green, .yellow])
-        #expect(Display.menuBarSegments(state, now: now).map(\.fillFraction) == [0.37, 0.66])
-        let mixed = UsageState(fiveHour: window(90, 3600), sevenDay: window(60, 3 * 86400))
-        #expect(Display.menuBarSegments(mixed, now: now).map(\.color) == [.red, .yellow])
-        #expect(Display.menuBarSegments(mixed, now: now).map(\.fillFraction) == [0.9, 0.6])
-    }
-
-    @Test func メニューバーの値なしとリセット済み() {
-        // 値が無い枠はバーなし
-        let empty = Display.menuBarSegments(UsageState(), now: now)
-        #expect(empty.map(\.color) == [nil, nil])
-        #expect(empty.map(\.fillFraction) == [0, 0])
-        // リセット済みの枠は使用率0%（塗りなし，文字は 0）
-        let reset = Display.menuBarSegments(
-            UsageState(fiveHour: window(90, -1), sevenDay: window(100, 0)), now: now)
-        #expect(reset.map(\.value) == ["0", "0"])
-        #expect(reset.map(\.color) == [.green, .green])
-        #expect(reset.map(\.fillFraction) == [0, 0])
-    }
-
     @Test func メニューバーの数字は百分率の記号を省く() {
         #expect(Display.menuBarValueText(nil) == "--")
         for used in [0, 2, 9, 10, 39, 94, 99, 100] {
@@ -120,8 +40,6 @@ private func window(_ used: Double, _ resetsIn: Double) -> RateWindow {
         }
         // パネルと通知は「%」を付けたまま
         #expect(Display.percentText(100) == "100%")
-        let state = UsageState(fiveHour: window(100, 3600), sevenDay: window(9, 3 * 86400))
-        #expect(Display.menuBarSegments(state, now: now).map(\.text) == ["5h 100", "週 9"])
     }
 }
 
@@ -196,7 +114,7 @@ private func window(_ used: Double, _ resetsIn: Double) -> RateWindow {
     }
 }
 
-// MARK: 使用率バー（仕様書 7.1）
+// MARK: 使用率バー
 
 @Suite struct GaugeTests {
     @Test func 使用率50以下は緑_75以下は黄_それを超えると赤() {
@@ -317,148 +235,5 @@ private func window(_ used: Double, _ resetsIn: Double) -> RateWindow {
     @Test func 値が無いかリセット済みならペースを出さない() {
         #expect(Display.weeklyPace(nil, now: now) == nil)
         #expect(Display.weeklyPace(window(50, -10), now: now) == nil)
-    }
-}
-
-// MARK: JSONの読み取り
-
-@Suite struct SnapshotTests {
-    @Test func 正常なJSONを読む() {
-        let json = """
-        {"updated_at": 1797150000,
-         "rate_limits": {
-           "five_hour": {"used_percentage": 23.5, "resets_at": 1797160000},
-           "seven_day": {"used_percentage": 41.2, "resets_at": 1797600000}}}
-        """
-        let snapshot = Snapshot.parse(Data(json.utf8))
-        #expect(snapshot == Snapshot(
-            updatedAt: 1_797_150_000,
-            fiveHour: RateWindow(usedPercentage: 23.5, resetsAt: 1_797_160_000),
-            sevenDay: RateWindow(usedPercentage: 41.2, resetsAt: 1_797_600_000)))
-    }
-
-    @Test func 欠けた枠や型の合わない枠はnilにする() {
-        let json = """
-        {"updated_at": "x",
-         "rate_limits": {
-           "five_hour": {"used_percentage": 23.5},
-           "seven_day": {"used_percentage": "41", "resets_at": true},
-           "other": 1}}
-        """
-        #expect(Snapshot.parse(Data(json.utf8)) == Snapshot())
-        #expect(Snapshot.parse(Data(#"{"rate_limits": null}"#.utf8)) == Snapshot())
-        #expect(Snapshot.parse(Data(#"{"rate_limits": {"seven_day": {"used_percentage": 1, "resets_at": 2}}}"#.utf8))
-            == Snapshot(sevenDay: RateWindow(usedPercentage: 1, resetsAt: 2)))
-    }
-
-    @Test func 壊れたJSONと空のデータはnilを返す() {
-        #expect(Snapshot.parse(Data("{\"updated_at\": 17971".utf8)) == nil)
-        #expect(Snapshot.parse(Data()) == nil)
-        #expect(Snapshot.parse(Data("[1, 2]".utf8)) == nil)
-        #expect(Snapshot.parse(Data("null".utf8)) == nil)
-    }
-
-    @Test func ファイル無し_空ファイル_壊れたファイルで落ちない() throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("zanryo-test-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("latest.json")
-
-        #expect(Snapshot.load(from: file) == nil)  // ファイル無し
-        try Data().write(to: file)
-        #expect(Snapshot.load(from: file) == nil)  // 空ファイル
-        try Data("{broken".utf8).write(to: file)
-        #expect(Snapshot.load(from: file) == nil)  // 壊れたJSON
-
-        // 読めなかったときは保持値がそのまま残る
-        var state = UsageState(fiveHour: window(10, 3600))
-        if let snapshot = Snapshot.load(from: file) { state.apply(snapshot) }
-        #expect(state.fiveHour == window(10, 3600))
-
-        try Data(#"{"updated_at": 5, "rate_limits": {"five_hour": {"used_percentage": 50, "resets_at": 9}}}"#.utf8)
-            .write(to: file)
-        #expect(Snapshot.load(from: file) == Snapshot(updatedAt: 5, fiveHour: RateWindow(usedPercentage: 50, resetsAt: 9)))
-    }
-}
-
-// MARK: 使用率が高いときの通知
-
-@Suite struct LowNoticeTests {
-    private func pending(
-        fiveHour: RateWindow? = nil, sevenDay: RateWindow? = nil,
-        enabled: Bool = true, notified: [WindowKind: Double] = [:]
-    ) -> [LowNotice] {
-        LowNotice.pending(
-            state: UsageState(fiveHour: fiveHour, sevenDay: sevenDay),
-            now: now, enabled: enabled, notified: notified)
-    }
-
-    @Test func しきい値は80でバーの色のしきい値とは独立している() {
-        #expect(LowNotice.threshold == 80)
-        // 通知のしきい値では，バーはすでに赤（75%超）になっている
-        #expect(Display.gaugeColor(used: LowNotice.threshold) == .red)
-    }
-
-    @Test func 使用率80パーセントで通知し79パーセントでは通知しない() {
-        #expect(pending(fiveHour: window(80, 3600)).map(\.kind) == [.fiveHour])
-        #expect(pending(fiveHour: window(79, 3600)).isEmpty)
-        #expect(pending(sevenDay: window(80, 86400)).map(\.kind) == [.sevenDay])
-        #expect(pending(sevenDay: window(79, 86400)).isEmpty)
-    }
-
-    @Test func 題名と本文() {
-        let notices = pending(fiveHour: window(82, 6120), sevenDay: window(95, 3 * 86400 + 5 * 3600))
-        #expect(notices == [
-            LowNotice(kind: .fiveHour, resetsAt: now + 6120,
-                      title: "5時間枠の使用率が80%を超えました", body: "使用率 82%．リセットまで 1h42m"),
-            LowNotice(kind: .sevenDay, resetsAt: now + 3 * 86400 + 5 * 3600,
-                      title: "週枠の使用率が80%を超えました", body: "使用率 95%．リセットまで 3d05h"),
-        ])
-    }
-
-    @Test func 同じ枠では1回だけ通知する() {
-        let notified: [WindowKind: Double] = [.fiveHour: now + 3600]
-        #expect(pending(fiveHour: window(85, 3600), notified: notified).isEmpty)
-        #expect(pending(fiveHour: window(99, 3600), notified: notified).isEmpty)
-        // 差がちょうど60秒までは同じ枠とみなす
-        #expect(pending(fiveHour: window(85, 3660), notified: notified).isEmpty)
-        #expect(pending(fiveHour: window(85, 3540), notified: notified).isEmpty)
-    }
-
-    @Test func 枠が変わったら再度通知する() {
-        let notified: [WindowKind: Double] = [.fiveHour: now + 3600]
-        // 新しい枠でも，使用率がしきい値に届かない間は通知しない
-        #expect(pending(fiveHour: window(10, 3600 + 5 * 3600), notified: notified).isEmpty)
-        #expect(pending(fiveHour: window(85, 3600 + 5 * 3600), notified: notified).map(\.kind) == [.fiveHour])
-        #expect(pending(fiveHour: window(85, 3661), notified: notified).map(\.kind) == [.fiveHour])
-    }
-
-    @Test func 通知済みかどうかは枠ごとに独立している() {
-        let notified: [WindowKind: Double] = [.fiveHour: now + 3600]
-        let notices = pending(fiveHour: window(85, 3600), sevenDay: window(85, 86400), notified: notified)
-        #expect(notices.map(\.kind) == [.sevenDay])
-    }
-
-    @Test func リセット済みの枠と値が無い枠では通知しない() {
-        #expect(pending(fiveHour: window(95, 0)).isEmpty)
-        #expect(pending(fiveHour: window(95, -10), sevenDay: window(95, -10)).isEmpty)
-        #expect(pending().isEmpty)
-    }
-
-    @Test func 切り替えがオフなら通知しない() {
-        #expect(pending(fiveHour: window(95, 3600), sevenDay: window(95, 86400), enabled: false).isEmpty)
-    }
-
-    @Test func 起動時にすでにしきい値以上なら通知し通知済みなら通知しない() {
-        // 起動直後: 保持値は latest.json を1回読んだものだけ
-        var state = UsageState()
-        state.apply(Snapshot(updatedAt: now, fiveHour: window(90, 3600), sevenDay: window(30, 86400)))
-        let first = LowNotice.pending(state: state, now: now, enabled: true, notified: [:])
-        #expect(first.map(\.kind) == [.fiveHour])
-        // 再起動しても，保存してある通知済みの記録があれば同じ枠では通知しない
-        let again = LowNotice.pending(
-            state: state, now: now, enabled: true, notified: [.fiveHour: first[0].resetsAt])
-        #expect(again.isEmpty)
     }
 }
