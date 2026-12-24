@@ -21,7 +21,7 @@ private func codexWindow(_ used: Double, _ resetsIn: Double, minutes: Double) ->
     CodexWindow(usedPercentage: used, resetsAt: now + resetsIn, durationMinutes: minutes)
 }
 
-// MARK: 応答の読み取り
+// MARK: 応答の読み取り（仕様書 6.6）
 
 @Suite struct CodexParseTests {
     @Test func 実測の応答からprimaryだけを読む() {
@@ -156,10 +156,8 @@ private func codexWindow(_ used: Double, _ resetsIn: Double, minutes: Double) ->
 }
 
 @Suite struct CodexMenuBarTests {
-    @Test func 初回取得前もメニューを開ける() {
-        let segments = Codex.menuBarSegments(nil, now: now)
-        #expect(segments.map(\.text) == ["Cx --"])
-        #expect(segments.first?.color == nil)
+    @Test func 一度も取得できていなければ区画は無い() {
+        #expect(Codex.menuBarSegments(nil, now: now).isEmpty)
     }
 
     @Test func 枠が1つならラベルはCx() {
@@ -267,13 +265,13 @@ private func codexWindow(_ used: Double, _ resetsIn: Double, minutes: Double) ->
     @Test func 探索順は環境変数Homebrewusrlocalホーム以下() {
         #expect(Codex.candidatePaths(environment: ["ZANRYO_CODEX_PATH": "/custom/codex"], home: home) == [
             "/custom/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex",
-            "/Users/someone/.local/bin/codex", "/Users/someone/.homebrew/bin/codex",
+            "/Users/someone/.local/bin/codex",
         ])
         #expect(Codex.candidatePaths(environment: [:], home: home) == [
-            "/opt/homebrew/bin/codex", "/usr/local/bin/codex", "/Users/someone/.local/bin/codex", "/Users/someone/.homebrew/bin/codex",
+            "/opt/homebrew/bin/codex", "/usr/local/bin/codex", "/Users/someone/.local/bin/codex",
         ])
         // 空の値は未指定として扱う
-        #expect(Codex.candidatePaths(environment: ["ZANRYO_CODEX_PATH": ""], home: home).count == 4)
+        #expect(Codex.candidatePaths(environment: ["ZANRYO_CODEX_PATH": ""], home: home).count == 3)
     }
 
     @Test func 最初に実行できるものを使い無ければ取得しない() {
