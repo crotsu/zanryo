@@ -154,17 +154,51 @@ func approx(_ window: RateWindow?, _ used: Double, _ resetsAt: Double) -> Bool {
     private let now: Double = 1_797_150_000
 
     private func should(
-        activity: Double?, statusline: Double? = nil, succeeded: Double? = nil, started: Double? = nil
+        activity: Double?, statusline: Double? = nil, succeeded: Double? = nil, started: Double? = nil,
+        resets: Double? = nil
     ) -> Bool {
         Probe.shouldProbe(
             now: now, latestSessionActivity: activity.map { now + $0 },
             statuslineUpdatedAt: statusline.map { now + $0 },
-            lastSucceededAt: succeeded.map { now + $0 }, lastStartedAt: started.map { now + $0 })
+            lastSucceededAt: succeeded.map { now + $0 }, lastStartedAt: started.map { now + $0 },
+            fiveHourResetsAt: resets.map { now + $0 })
     }
 
-    @Test func 起動直後は手元の値が無くセッション記録があれば問い合わせる() {
+    @Test func 起動直後は手元の値が無く最近のセッション記録があれば問い合わせる() {
         #expect(should(activity: -10))
-        #expect(should(activity: -86400))
+        #expect(should(activity: -(5 * 3600 - 1)))
+    }
+
+    @Test func 起動直後で手元の値が無く記録が5時間より前なら問い合わせない() {
+        #expect(!should(activity: -5 * 3600))
+        #expect(!should(activity: -86400))
+    }
+
+    @Test func 手元の値が記録より古くても保存した開始が記録より新しければ問い合わせない() {
+        // 最後の利用が非対話モードで，latest.json の updated_at が古いまま起動し直した場合
+        #expect(!should(activity: -1000, statusline: -7200, started: -900))
+        #expect(!should(activity: -1000, statusline: -7200, succeeded: -895, started: -900))
+        // 保存した開始より後に新しい利用があれば問い合わせる
+        #expect(should(activity: -10, statusline: -7200, succeeded: -895, started: -900))
+    }
+
+    @Test func 五時間枠のリセット後で記録がリセット前なら問い合わせない() {
+        #expect(!should(activity: -1000, statusline: -7200, resets: -600))
+        #expect(!should(activity: -601, resets: -600))
+        // リセット時刻ちょうどの利用は，新しい枠を始めた利用とみなす
+        #expect(should(activity: -600, resets: -600))
+    }
+
+    @Test func 五時間枠のリセット後に新しい利用があれば問い合わせる() {
+        #expect(should(activity: -10, statusline: -7200, resets: -600))
+        #expect(should(activity: -10, statusline: -7200, started: -3600, resets: -600))
+    }
+
+    @Test func いま使っているときはリセット時刻の前でも問い合わせる() {
+        #expect(should(activity: -10, statusline: -7200, resets: 3600))
+        #expect(should(activity: -10, statusline: -7200, started: -900, resets: 3600))
+        // 枠の途中でも，最後の利用が5時間より前なら問い合わせない（時計のずれなどで枠の値が古い場合）
+        #expect(!should(activity: -5 * 3600, resets: 3600))
     }
 
     @Test func セッション記録が無ければ問い合わせない() {
@@ -194,7 +228,7 @@ func approx(_ window: RateWindow?, _ used: Double, _ resetsAt: Double) -> Bool {
         // 前回の開始より後に利用が無ければ，何分たっても問い合わせない（成功時刻は無いまま）
         #expect(!should(activity: -700, started: -600))
         #expect(!should(activity: -600, started: -600))
-        #expect(!should(activity: -86400, statusline: -90000, started: -3600))
+        #expect(!should(activity: -3000, statusline: -90000, started: -2400))
         // 以前の成功より後の利用でも，その後の失敗した試行より前なら問い合わせない
         #expect(!should(activity: -700, succeeded: -2000, started: -600))
         // 前回の開始より後に利用があれば問い合わせる
@@ -244,6 +278,97 @@ func approx(_ window: RateWindow?, _ used: Double, _ resetsAt: Double) -> Bool {
         #expect(Probe.isDue(now: now, statuslineUpdatedAt: now - 301, lastStartedAt: now - 300))
         #expect(!Probe.isDue(now: now, statuslineUpdatedAt: now - 300, lastStartedAt: now - 300))
         #expect(!Probe.isDue(now: now, statuslineUpdatedAt: now - 301, lastStartedAt: now - 299))
+    }
+}
+
+// MARK: 問い合わせの記録
+
+@Suite struct ProbeRecordTests {
+    private func makeDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("zanryo-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @Test func 保存して読み戻すと同じ記録になる() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent(ProbeRecord.fileName)
+        var record = ProbeRecord(startedAt: 1_797_150_000)
+        record.applyProbe(
+            Snapshot(fiveHour: RateWindow(usedPercentage: 31, resetsAt: 1_797_178_200),
+                     sevenDay: RateWindow(usedPercentage: 30.5, resetsAt: 1_797_458_400)),
+            at: 1_797_150_005)
+        try record.save(to: url)
+        #expect(ProbeRecord.load(from: url) == record)
+        // 一時ファイルは残らない
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [ProbeRecord.fileName])
+        // 上書きできる
+        record.startedAt = 1_797_150_400
+        try record.save(to: url)
+        #expect(ProbeRecord.load(from: url) == record)
+    }
+
+    @Test func 開始だけの記録も読み戻せる() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("sub/\(ProbeRecord.fileName)")
+        let record = ProbeRecord(startedAt: 1_797_150_000)
+        try record.save(to: url)
+        #expect(ProbeRecord.load(from: url) == record)
+        #expect(String(decoding: record.encoded(), as: UTF8.self) == #"{"started_at":1797150000}"#)
+    }
+
+    @Test func 形はlatest_jsonと同じで枠を足せる() {
+        let data = Data(#"{"started_at":10,"succeeded_at":12,"rate_limits":{"five_hour":{"used_percentage":31,"resets_at":100},"seven_day":{"used_percentage":30,"resets_at":200},"future_window":{"used_percentage":5,"resets_at":300}},"updated_at":99}"#.utf8)
+        let record = ProbeRecord.parse(data)
+        #expect(record?.startedAt == 10)
+        #expect(record?.succeededAt == 12)
+        #expect(record?.values.fiveHour == RateWindow(usedPercentage: 31, resetsAt: 100))
+        #expect(record?.values.sevenDay == RateWindow(usedPercentage: 30, resetsAt: 200))
+        #expect(record?.values.updatedAt == nil)
+    }
+
+    @Test func 無い壊れている型が合わない場合は落ちずに無しになる() throws {
+        let directory = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent(ProbeRecord.fileName)
+        #expect(ProbeRecord.load(from: url) == nil)
+        try Data().write(to: url)
+        #expect(ProbeRecord.load(from: url) == nil)
+        try Data("{\"started_at\": 12".utf8).write(to: url)
+        #expect(ProbeRecord.load(from: url) == nil)
+        try Data("[1,2]".utf8).write(to: url)
+        #expect(ProbeRecord.load(from: url) == nil)
+        // 型が合わない項目は無しとして扱う
+        let record = ProbeRecord.parse(Data(#"{"started_at":"x","succeeded_at":true,"rate_limits":{"five_hour":{"used_percentage":"a","resets_at":1}}}"#.utf8))
+        #expect(record == ProbeRecord())
+    }
+
+    @Test func 記録が無いときは前回の問い合わせが無いものとして判定する() {
+        // 保存ファイルが無い・壊れている場合は ProbeRecord() から始まる．最近の利用があれば問い合わせ，
+        // 古い利用だけなら問い合わせない
+        let now: Double = 1_797_150_000
+        let empty = ProbeRecord()
+        #expect(Probe.shouldProbe(
+            now: now, latestSessionActivity: now - 10, statuslineUpdatedAt: nil,
+            lastSucceededAt: empty.succeededAt, lastStartedAt: empty.startedAt,
+            fiveHourResetsAt: empty.values.fiveHour?.resetsAt))
+        #expect(!Probe.shouldProbe(
+            now: now, latestSessionActivity: now - 86400, statuslineUpdatedAt: nil,
+            lastSucceededAt: empty.succeededAt, lastStartedAt: empty.startedAt,
+            fiveHourResetsAt: empty.values.fiveHour?.resetsAt))
+    }
+
+    @Test func 値は採用規則で取り込み成功時刻は新しい方() {
+        var record = ProbeRecord()
+        record.applyProbe(Snapshot(fiveHour: RateWindow(usedPercentage: 40, resetsAt: 1000)), at: 50)
+        record.applyProbe(Snapshot(fiveHour: RateWindow(usedPercentage: 30, resetsAt: 1000),
+                                   sevenDay: RateWindow(usedPercentage: 10, resetsAt: 9000)), at: 40)
+        #expect(record.values.fiveHour == RateWindow(usedPercentage: 40, resetsAt: 1000))
+        #expect(record.values.sevenDay == RateWindow(usedPercentage: 10, resetsAt: 9000))
+        #expect(record.succeededAt == 50)
     }
 }
 
