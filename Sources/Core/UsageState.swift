@@ -4,6 +4,8 @@ import Foundation
 public struct UsageState: Equatable, Sendable {
     public var fiveHour: RateWindow?
     public var sevenDay: RateWindow?
+    /// モデル専用の枠（仕様書 6.7）．問い合わせからだけ得る．一度も値が取れていなければ nil
+    public var modelScopes: [ModelScope]?
     /// これまでに読んだ `updated_at` のうち最も新しいもの
     public var updatedAt: Double?
     /// 問い合わせ（仕様書 6.5）が最後に成功した（値を読み取れた）時刻
@@ -36,6 +38,10 @@ public struct UsageState: Equatable, Sendable {
     public mutating func applyProbe(_ snapshot: Snapshot, at time: Double) {
         fiveHour = Self.adopt(held: fiveHour, new: snapshot.fiveHour)
         sevenDay = Self.adopt(held: sevenDay, new: snapshot.sevenDay)
+        // 応答に情報が無ければ今の値を保つ．空なら（契約に枠が無い）消す
+        if let scopes = snapshot.modelScopes {
+            modelScopes = ModelScope.adopt(held: modelScopes, new: scopes)
+        }
         probedAt = max(probedAt ?? time, time)
     }
 

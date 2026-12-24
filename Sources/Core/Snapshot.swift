@@ -18,11 +18,18 @@ public struct Snapshot: Equatable, Sendable {
     public var updatedAt: Double?
     public var fiveHour: RateWindow?
     public var sevenDay: RateWindow?
+    /// モデル専用の枠（問い合わせ由来だけ．latest.json には無い）．
+    /// nil は応答に情報が無かったこと，空の配列は契約にモデル専用の枠が無いことを表す
+    public var modelScopes: [ModelScope]?
 
-    public init(updatedAt: Double? = nil, fiveHour: RateWindow? = nil, sevenDay: RateWindow? = nil) {
+    public init(
+        updatedAt: Double? = nil, fiveHour: RateWindow? = nil, sevenDay: RateWindow? = nil,
+        modelScopes: [ModelScope]? = nil
+    ) {
         self.updatedAt = updatedAt
         self.fiveHour = fiveHour
         self.sevenDay = sevenDay
+        self.modelScopes = modelScopes
     }
 
     /// JSONを読み取る．JSONとして読めない場合は nil を返す．

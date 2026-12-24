@@ -18,6 +18,14 @@ struct PanelView: View {
                 WindowSection(title: "週枠", window: state.sevenDay, now: now, resetText: Display.dateTimeText)
                 PaceLine(window: state.sevenDay, now: now)
             }
+            // モデル専用の枠（問い合わせで値が取れたときだけ）．1つなら Fable の枠とみなし，
+            // 2つ以上ならどれが Fable か分からないため，枠のIDを付けて並べる
+            if let scopes = state.modelScopes {
+                ForEach(scopes, id: \.id) { scope in
+                    ModelScopeSection(
+                        title: scopes.count == 1 ? "Fable枠" : "モデル専用枠 \(scope.id)", scope: scope, now: now)
+                }
+            }
             UpdatedLine(updatedAt: state.lastUpdatedAt, now: now)
             if let codex = model.codex {
                 Divider()
@@ -62,6 +70,24 @@ private struct CodexWindowSection: View {
     private func resetText(_ unix: Double, _ timeZone: TimeZone) -> String {
         item.kind.showsDate
             ? Display.dateTimeText(unix, timeZone: timeZone) : Display.timeText(unix, timeZone: timeZone)
+    }
+}
+
+/// モデル専用の枠（Fable の枠など）．枠の長さが分からないため，リセット時刻は日付つきで出す．
+private struct ModelScopeSection: View {
+    let title: String
+    let scope: ModelScope
+    let now: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            WindowSection(
+                title: title, window: scope.window, now: now, resetText: Display.dateTimeText,
+                atLimit: scope.isAtLimit(now: now))
+            if scope.isAtLimit(now: now) {
+                Text("上限に達しています").font(.callout).foregroundStyle(.red)
+            }
+        }
     }
 }
 
@@ -110,6 +136,8 @@ private struct WindowSection: View {
     let window: RateWindow?
     let now: Double
     let resetText: (Double, TimeZone) -> String
+    /// 上限に達しているか．true ならバーを赤にする（メニューバーと同じ）
+    var atLimit = false
 
     var body: some View {
         let used = Display.usedPercent(window, now: now)
@@ -124,7 +152,7 @@ private struct WindowSection: View {
                 ZStack(alignment: .leading) {
                     Capsule().fill(.quaternary)
                     // 色はメニューバーのバーと同じ（使用率50%以下は緑，75%以下は黄，それを超えると赤）
-                    if let color = Display.gaugeColor(used: used) {
+                    if let color = atLimit ? .red : Display.gaugeColor(used: used) {
                         Capsule().fill(Color(nsColor: GaugePalette.fill(color)))
                             .frame(width: Display.gaugeFillWidth(used: used, width: geometry.size.width))
                     }
