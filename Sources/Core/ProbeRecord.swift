@@ -7,8 +7,8 @@ import Foundation
 /// 形式（使用率とリセット時刻は `latest.json` の `rate_limits` と同じ形．枠が増えたら `rate_limits` に足す）:
 /// ```json
 /// {"started_at": 1797150000, "succeeded_at": 1797150005,
-///  "rate_limits": {"five_hour": {"used_percentage": 31, "resets_at": 1797178200},
-///                  "seven_day": {"used_percentage": 30, "resets_at": 1797458400}}}
+///  "rate_limits": {"five_hour": {"used_percentage": 23.5, "resets_at": 1797160000},
+///                  "seven_day": {"used_percentage": 41.2, "resets_at": 1797600000}}}
 /// ```
 public struct ProbeRecord: Equatable, Sendable {
     /// 前回の問い合わせを始めた時刻（成功・失敗を問わない）
