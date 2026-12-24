@@ -80,22 +80,14 @@ enum GaugeImage {
 
     /// 全体の幅．
     static func totalWidth(groups: [[MenuBarSegment]]) -> CGFloat {
-        layout(groups: groups).last.map { $0.rect.maxX } ?? 0
+        Display.menuBarWidth(Display.menuBarLayout(groups, gap: gap, groupGap: groupGap) { Double(segmentWidth(label: $0)) })
     }
 
-    /// 区画を左から並べたときの位置．まとまりの中は `gap`，まとまりの間は `groupGap` を空ける．
+    /// 区画を左から並べたときの位置（並べ方は Core の `Display.menuBarLayout`）．
     private static func layout(groups: [[MenuBarSegment]]) -> [(segment: MenuBarSegment, rect: NSRect)] {
-        var result: [(segment: MenuBarSegment, rect: NSRect)] = []
-        var x: CGFloat = 0
-        for group in groups where !group.isEmpty {
-            if !result.isEmpty { x += groupGap - gap }
-            for segment in group {
-                let width = segmentWidth(label: segment.label)
-                result.append((segment, NSRect(x: x, y: 0, width: width, height: height)))
-                x += width + gap
-            }
+        Display.menuBarLayout(groups, gap: gap, groupGap: groupGap) { Double(segmentWidth(label: $0)) }.map {
+            ($0.segment, NSRect(x: $0.x, y: 0, width: $0.width, height: height))
         }
-        return result
     }
 
     /// 画像を作る．
@@ -122,7 +114,7 @@ enum GaugeImage {
         }
         // 色をそのまま出す（テンプレート画像にすると単色になる）
         image.isTemplate = false
-        image.accessibilityDescription = items.map(\.segment.text).joined(separator: " ")
+        image.accessibilityDescription = Display.menuBarAccessibilityText(groups)
         return image
     }
 

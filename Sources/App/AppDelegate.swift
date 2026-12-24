@@ -224,14 +224,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// メニューバーの画像（文字の後ろに使用率バー）を作り直す．
     private func updateMenuBar() {
         guard let button = statusItem.button else { return }
-        // Claude Code の区画の右に，Codex の区画（取得できているときだけ）を並べる
-        let groups = [
-            Display.menuBarSegments(model.state, now: model.now),
-            Codex.menuBarSegments(model.codex, now: model.now),
-        ]
+        // Claude Code の区画の右に，Codex の区画（取得できているときだけ）を並べる．
+        // Claude Code の値が無く Codex の区画があるときは，5h と週を出さない
+        let groups = Display.menuBarGroups(model.state, codex: model.codex, now: model.now)
         let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         button.image = GaugeImage.make(groups: groups, dark: dark)
-        button.setAccessibilityLabel(groups.joined().map(\.text).joined(separator: " "))
+        button.setAccessibilityLabel(Display.menuBarAccessibilityText(groups))
     }
 
     /// ディレクトリを監視する．latest.json は mv で置き換えられるため，ファイルではなくディレクトリを見る．

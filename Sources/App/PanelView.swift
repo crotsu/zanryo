@@ -8,28 +8,35 @@ struct PanelView: View {
     var body: some View {
         let state = model.state
         let now = model.now
+        // メニューバーで 5h と週を出さないとき（Claude Code の値が無く，Codex の節があるとき）は，
+        // Claude Code の節と見出しを出さず，Codex の節だけを出す
+        let showsClaudeCode = Display.showsClaudeCodeWindows(state, codex: model.codex, now: now)
         VStack(alignment: .leading, spacing: 12) {
-            // Codex の節があるときだけ，どちらの値かが分かるよう見出しを付ける
-            if model.codex != nil {
-                SectionHeading(title: "Claude Code")
-            }
-            WindowSection(title: "5時間枠", window: state.fiveHour, now: now, resetText: Display.timeText)
-            VStack(alignment: .leading, spacing: 4) {
-                WindowSection(title: "週枠", window: state.sevenDay, now: now, resetText: Display.dateTimeText)
-                PaceLine(window: state.sevenDay, now: now)
-            }
-            // モデル専用の枠（問い合わせで値が取れたときだけ）．1つなら Fable の枠とみなし，
-            // 2つ以上ならどれが Fable か分からないため，枠のIDを付けて並べる
-            if let scopes = state.modelScopes {
-                ForEach(scopes, id: \.id) { scope in
-                    ModelScopeSection(
-                        title: scopes.count == 1 ? "Fable枠" : "モデル専用枠 \(scope.id)", scope: scope, now: now)
+            if showsClaudeCode {
+                // Codex の節があるときだけ，どちらの値かが分かるよう見出しを付ける
+                if model.codex != nil {
+                    SectionHeading(title: "Claude Code")
                 }
+                WindowSection(title: "5時間枠", window: state.fiveHour, now: now, resetText: Display.timeText)
+                VStack(alignment: .leading, spacing: 4) {
+                    WindowSection(title: "週枠", window: state.sevenDay, now: now, resetText: Display.dateTimeText)
+                    PaceLine(window: state.sevenDay, now: now)
+                }
+                // モデル専用の枠（問い合わせで値が取れたときだけ）．1つなら Fable の枠とみなし，
+                // 2つ以上ならどれが Fable か分からないため，枠のIDを付けて並べる
+                if let scopes = state.modelScopes {
+                    ForEach(scopes, id: \.id) { scope in
+                        ModelScopeSection(
+                            title: scopes.count == 1 ? "Fable枠" : "モデル専用枠 \(scope.id)", scope: scope, now: now)
+                    }
+                }
+                UpdatedLine(updatedAt: state.lastUpdatedAt, now: now)
             }
-            UpdatedLine(updatedAt: state.lastUpdatedAt, now: now)
             if let codex = model.codex {
-                Divider()
-                SectionHeading(title: "Codex")
+                if showsClaudeCode {
+                    Divider()
+                    SectionHeading(title: "Codex")
+                }
                 ForEach(Array(codex.windows.enumerated()), id: \.offset) { _, item in
                     CodexWindowSection(item: item, now: now)
                 }
