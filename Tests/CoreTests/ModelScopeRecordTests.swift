@@ -161,4 +161,52 @@ private func json(_ data: Data) -> [String: Any] {
         record.applyProbe(Snapshot(modelScopes: [scope("a", 10, now + 600)]), at: now - 50)
         #expect(contents(restart(record, now: now).modelScopes) == [[10, now + 600, 0]])
     }
+
+    @Test func 読み戻した枠は起動後の最初の応答と比べずに置き換わる() {
+        var record = ProbeRecord()
+        record.applyProbe(Snapshot(modelScopes: [scope("a", 100, now + 3600, atLimit: true)]), at: now - 5)
+        var state = restart(record, now: now)
+        #expect(Display.menuBarSegments(state, now: now).last?.text == "Fa 100 上限")
+        // 同じリセット時刻で使用率が小さい応答でも，仮のIDの枠とは同じ枠とみなさず，そのまま採用する
+        state.applyProbe(Snapshot(modelScopes: [scope("a", 2, now + 3600)]), at: now + 10)
+        #expect(contents(state.modelScopes) == [[2, now + 3600, 0]])
+        let segment = Display.menuBarSegments(state, now: now + 10).last
+        #expect(segment?.text == "Fa 2")
+        #expect(segment?.color == .green)
+    }
+
+    @Test func 成功時刻が未来ならmodel_scopesも捨てる() {
+        let text = #"{"succeeded_at":"# + "\(Int(now + 3600))" + #","model_scopes":{"observed_at":"# + "\(Int(now - 100))"
+            + #","scopes":[{"used_percentage":40,"resets_at":1797458400}]}}"#
+        let parsed = ProbeRecord.parse(Data(text.utf8))
+        #expect(parsed?.modelScopes != nil)
+        let restored = parsed?.restored(now: now)
+        #expect(restored?.modelScopes == nil)
+        #expect(restored?.modelScopesObservedAt == nil)
+        #expect(restored?.succeededAt == nil)
+    }
+
+    @Test func observed_atが無ければ成功時刻を得た時刻にする() {
+        let text = #"{"succeeded_at":1797399005,"model_scopes":{"scopes":[{"used_percentage":30,"resets_at":1797458400}]}}"#
+        let record = ProbeRecord.parse(Data(text.utf8))
+        #expect(record?.modelScopesObservedAt == 1_797_399_005)
+        // 書き直しても同じ時刻が残る
+        let rewritten = record.map { json($0.encoded())["model_scopes"] as? [String: Any] }
+        #expect(Snapshot.number(rewritten??["observed_at"]) == 1_797_399_005)
+        // 成功時刻も無ければ時刻は無い
+        let none = ProbeRecord.parse(Data(#"{"model_scopes":{"scopes":[]}}"#.utf8))
+        #expect(none?.modelScopes == [])
+        #expect(none?.modelScopesObservedAt == nil)
+    }
+
+    @Test func 保存したat_limitが数値なら壊れた値として扱う() {
+        for value in ["1", "0", "1.0"] {
+            let text = #"{"succeeded_at":1797399005,"model_scopes":{"observed_at":1797399005,"scopes":[{"used_percentage":40,"resets_at":1797458400,"at_limit":"#
+                + value + "}]}}"
+            let record = ProbeRecord.parse(Data(text.utf8))
+            #expect(record != nil, "\(value)")
+            #expect(record?.modelScopes == nil, "\(value)")
+            #expect(record?.modelScopesObservedAt == nil, "\(value)")
+        }
+    }
 }

@@ -258,7 +258,7 @@ Codex のデータ源は1つで，アプリが `codex app-server` を起動し�
 ## Fable の利用枠
 
 - 取得元: 問い合わせの出力の，`unifiedWindows` と同じ `rate_limit_info` にある `usageScopes`（モデル専用の枠）を読む．別の問い合わせはしない．問い合わせのモデルは Haiku のままで，Fable では問い合わせない（Fable の枠を消費するため）．
-- `usageScopes` は公開資料に載っていない項目で，Claude Code の更新で変わりうる．形と意味は，開発時に問い合わせの出力を観察して確かめた（Haiku で問い合わせるとモデル専用の枠が `usageScopes.others` に枠のIDごとに入り，その枠のモデルで問い合わせると同じ枠が `usageScopes.claimed` に入る．`at_limit` は上限に達したときに true になった）．ステータスラインの入力（`rate_limits`）には，この情報は無い．
+- `usageScopes` は公開資料に載っていない項目で，Claude Code の更新で変わりうる．形と意味は，開発時に問い合わせの出力を観察して確かめた（Haiku で問い合わせるとモデル専用の枠が `usageScopes.others` に枠のIDごとに入り，その枠のモデルで問い合わせると同じ枠が `usageScopes.claimed` に入る．`at_limit` は，その枠が上限に達しているかを表す真偽値である）．ステータスラインの入力（`rate_limits`）には，この情報は無い．
 - 読む項目: `claimed`（その問い合わせが数えられた枠）と `others`（それ以外の枠）の，枠のID，`utilization`（使用率），`resets_at`（リセット時刻），`at_limit`（上限に達しているか）だけ．
 - 枠のIDは意味のない文字列で，モデル名は入っていない．モデル専用の枠がちょうど1つなら，それを Fable の枠とみなす（開発時の実測では，Haiku での問い合わせの `others` に1つだけあり，Fable で問い合わせたときの `claimed` と同じIDだった）．2つ以上あるときは，どれが Fable か分からないため，メニューバーには出さず，パネルにだけ枠のIDを付けて並べる．
 - 取り込み: Claude Code の枠と同じ規則（同じ枠なら使用率の大きい方，新しい枠は採用，古い枠は無視）．リセット時刻を過ぎた枠は 0% と出す．`usageScopes` が無い応答では今の値を保ち，`claimed` も `others` も空の応答（契約に枠が無い）では Fable の区画を消す．壊れた値は無い応答と同じに扱う．
