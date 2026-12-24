@@ -152,7 +152,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Codex
 
     /// 契機（仕様書 6.6）を満たしていれば，codex コマンドで Codex の利用枠を取得する．
-    /// 起動直後は走査せずに1回取得する．その後は，セッション記録に新しい更新があるときだけ取得する．
+    /// 一度も成功していない間（起動直後を含む）は，走査せずに取得する．
+    /// 成功した後は，セッション記録に新しい更新があるときだけ取得する．
     /// セッション記録の走査とコマンドの実行はメインスレッドの外で行う．
     private func fetchCodexIfNeeded() {
         guard !codexDisabled, !codexFetching,
@@ -164,14 +165,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         codexFetching = true
         Task {
             defer { codexFetching = false }
-            if lastCodexStartedAt != nil {
+            let hasSucceeded = model.codex != nil
+            var activity: Double?
+            if hasSucceeded {
                 let directory = codexSessionsDirectory
-                let activity = await Self.background { Probe.latestSessionActivity(in: directory) }
-                guard Codex.shouldFetch(
-                    now: Date().timeIntervalSince1970, latestSessionActivity: activity,
-                    lastStartedAt: lastCodexStartedAt)
-                else { return }
+                activity = await Self.background { Probe.latestSessionActivity(in: directory) }
             }
+            guard Codex.shouldFetch(
+                now: Date().timeIntervalSince1970, latestSessionActivity: activity,
+                lastStartedAt: lastCodexStartedAt, hasSucceeded: hasSucceeded)
+            else { return }
             lastCodexStartedAt = Date().timeIntervalSince1970
             // 起動できない，時間切れ，読めない応答は黙って無視し，今の値を維持する
             guard let output = await Self.background({ Codex.run(executable: executable) }),

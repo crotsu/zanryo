@@ -202,35 +202,58 @@ private func codexWindow(_ used: Double, _ resetsIn: Double, minutes: Double) ->
 // MARK: 契機
 
 @Suite struct CodexTriggerTests {
+    /// 一度取得に成功した後の判定
+    private func afterSuccess(now: Double, activity: Double?, started: Double?) -> Bool {
+        Codex.shouldFetch(now: now, latestSessionActivity: activity, lastStartedAt: started, hasSucceeded: true)
+    }
+
+    /// 一度も取得に成功していない間の判定
+    private func beforeSuccess(now: Double, activity: Double?, started: Double?) -> Bool {
+        Codex.shouldFetch(now: now, latestSessionActivity: activity, lastStartedAt: started, hasSucceeded: false)
+    }
+
     @Test func 起動直後はセッション記録に関係なく取得する() {
         #expect(Codex.isDue(now: now, lastStartedAt: nil))
-        #expect(Codex.shouldFetch(now: now, latestSessionActivity: nil, lastStartedAt: nil))
-        #expect(Codex.shouldFetch(now: now, latestSessionActivity: now - 99999, lastStartedAt: nil))
+        #expect(beforeSuccess(now: now, activity: nil, started: nil))
+        #expect(beforeSuccess(now: now, activity: now - 99999, started: nil))
     }
 
     @Test func 前回の取得の開始から5分たつまでは取得しない() {
         let started = now - 299
         #expect(!Codex.isDue(now: now, lastStartedAt: started))
-        #expect(!Codex.shouldFetch(now: now, latestSessionActivity: now - 1, lastStartedAt: started))
+        #expect(!afterSuccess(now: now, activity: now - 1, started: started))
         #expect(Codex.isDue(now: now, lastStartedAt: now - 300))
-        #expect(Codex.shouldFetch(now: now, latestSessionActivity: now - 1, lastStartedAt: now - 300))
+        #expect(afterSuccess(now: now, activity: now - 1, started: now - 300))
     }
 
-    @Test func セッション記録が前回の取得の開始より後のときだけ取得する() {
+    @Test func 成功した後はセッション記録が前回の取得の開始より後のときだけ取得する() {
         let started = now - 600
-        #expect(Codex.shouldFetch(now: now, latestSessionActivity: started + 1, lastStartedAt: started))
-        #expect(!Codex.shouldFetch(now: now, latestSessionActivity: started, lastStartedAt: started))
-        #expect(!Codex.shouldFetch(now: now, latestSessionActivity: started - 1, lastStartedAt: started))
-        #expect(!Codex.shouldFetch(now: now, latestSessionActivity: nil, lastStartedAt: started))
+        #expect(afterSuccess(now: now, activity: started + 1, started: started))
+        #expect(!afterSuccess(now: now, activity: started, started: started))
+        #expect(!afterSuccess(now: now, activity: started - 1, started: started))
+        #expect(!afterSuccess(now: now, activity: nil, started: started))
     }
 
-    @Test func 使っていない間は取得が続かない() {
+    @Test func 成功した後に使っていない間は取得が続かない() {
         // 取得した後に利用が無ければ，何分たっても取得しない
         let started = now
         for minutes in stride(from: 1.0, through: 120, by: 1) {
-            #expect(!Codex.shouldFetch(
-                now: now + minutes * 60, latestSessionActivity: now - 10, lastStartedAt: started))
+            #expect(!afterSuccess(now: now + minutes * 60, activity: now - 10, started: started))
         }
+    }
+
+    @Test func 一度も成功していない間も5分たつまでは取り直さない() {
+        let started = now - 299
+        #expect(!beforeSuccess(now: now, activity: nil, started: started))
+        #expect(!beforeSuccess(now: now, activity: started - 1, started: started))
+        #expect(!beforeSuccess(now: now, activity: now - 1, started: started))
+    }
+
+    @Test func 一度も成功していない間は5分たてばセッション記録に関係なく取り直す() {
+        let started = now - 300
+        #expect(beforeSuccess(now: now, activity: nil, started: started))
+        #expect(beforeSuccess(now: now, activity: started - 1, started: started))
+        #expect(beforeSuccess(now: now, activity: started + 1, started: started))
     }
 }
 

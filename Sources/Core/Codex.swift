@@ -287,14 +287,20 @@ public enum Codex {
     }
 
     /// いま取得するべきかを返す．前回の取得が無ければ（起動直後）取得する．
-    /// その後は，セッション記録の最も新しい更新時刻が前回の取得の開始（成功・失敗を問わない）より後で，
-    /// かつ前回の取得の開始から5分以上たっているときだけ取得する．
+    /// その後は，前回の取得の開始（成功・失敗を問わない）から5分以上たっているときだけ取得する．
+    /// 一度でも取得に成功した後は，セッション記録の最も新しい更新時刻が前回の取得の開始より後であることも要る．
+    /// 一度も成功していない間は，セッション記録に関係なく取り直す．
     /// - Parameters:
     ///   - latestSessionActivity: セッション記録（`*.jsonl`）の最も新しい更新時刻．無ければ nil
     ///   - lastStartedAt: 前回の取得を始めた時刻
-    public static func shouldFetch(now: Double, latestSessionActivity: Double?, lastStartedAt: Double?) -> Bool {
+    ///   - hasSucceeded: 一度でも取得に成功したか
+    public static func shouldFetch(
+        now: Double, latestSessionActivity: Double?, lastStartedAt: Double?, hasSucceeded: Bool
+    ) -> Bool {
         guard let started = lastStartedAt else { return true }
-        guard isDue(now: now, lastStartedAt: started), let activity = latestSessionActivity else { return false }
+        guard isDue(now: now, lastStartedAt: started) else { return false }
+        guard hasSucceeded else { return true }
+        guard let activity = latestSessionActivity else { return false }
         return activity > started
     }
 
