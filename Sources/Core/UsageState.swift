@@ -23,6 +23,24 @@ public struct UsageState: Equatable, Sendable {
         self.updatedAt = updatedAt
     }
 
+    /// 起動時の値．枠ごとに，`latest.json` の `updated_at` と問い合わせの成功時刻のうち新しい方の記録の値を使う
+    /// （その枠が無ければ他方の値）．採用規則を使わないのは，アカウントの切り替えやリセット時刻の前倒しで
+    /// リセット時刻が前になった新しい値を，「古い枠」として無視しないため．起動後の取り込みは採用規則による．
+    /// 時刻の無い記録は最も古いものとして扱う．同じ時刻なら `latest.json` を使う．
+    public static func startup(latest: Snapshot?, probe: ProbeRecord?) -> UsageState {
+        let probeValues = probe?.succeededAt == nil ? nil : probe?.values
+        let latestFirst = (latest?.updatedAt ?? -.infinity) >= (probe?.succeededAt ?? -.infinity)
+        func pick(_ a: RateWindow?, _ b: RateWindow?) -> RateWindow? {
+            latestFirst ? (a ?? b) : (b ?? a)
+        }
+        var state = UsageState(
+            fiveHour: pick(latest?.fiveHour, probeValues?.fiveHour),
+            sevenDay: pick(latest?.sevenDay, probeValues?.sevenDay),
+            updatedAt: latest?.updatedAt)
+        state.probedAt = probeValues == nil ? nil : probe?.succeededAt
+        return state
+    }
+
     public mutating func apply(_ snapshot: Snapshot) {
         fiveHour = Self.adopt(held: fiveHour, new: snapshot.fiveHour)
         sevenDay = Self.adopt(held: sevenDay, new: snapshot.sevenDay)

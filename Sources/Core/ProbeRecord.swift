@@ -26,11 +26,29 @@ public struct ProbeRecord: Equatable, Sendable {
         self.values = values
     }
 
-    /// 問い合わせで得た値を，採用規則（仕様書 6.1）で記録に取り込む．
+    /// 問い合わせで得た値を記録に取り込む．得た枠は，その問い合わせの値で置き換える（採用規則は使わない．
+    /// アカウントの切り替えなどでリセット時刻が前になった値も，次の起動で使えるようにするため）．得なかった枠は維持する．
     public mutating func applyProbe(_ snapshot: Snapshot, at time: Double) {
-        values.fiveHour = UsageState.adopt(held: values.fiveHour, new: snapshot.fiveHour)
-        values.sevenDay = UsageState.adopt(held: values.sevenDay, new: snapshot.sevenDay)
-        succeededAt = max(succeededAt ?? time, time)
+        if let w = snapshot.fiveHour { values.fiveHour = w }
+        if let w = snapshot.sevenDay { values.sevenDay = w }
+        succeededAt = time
+    }
+
+    /// 時計のずれとみなす許容（秒）．これより先の時刻は未来の時刻として扱う．
+    public static let futureTolerance: Double = 60
+
+    /// 起動時に読み戻した記録を整える．
+    /// - 開始時刻が未来なら，いまの時刻にする（問い合わせが時計の追いつくまで止まらないように）．
+    /// - 成功時刻が未来なら，成功時刻も値も使わない（未来の成功時刻は手元の値の最終更新を未来にして問い合わせを止め，
+    ///   その時に得た値は未来のリセット時刻を持ちうるため，採用規則で正しい値を無視させてしまう）．
+    public func restored(now: Double) -> ProbeRecord {
+        var record = self
+        if let started = record.startedAt, started > now + Self.futureTolerance { record.startedAt = now }
+        if let succeeded = record.succeededAt, succeeded > now + Self.futureTolerance {
+            record.succeededAt = nil
+            record.values = Snapshot()
+        }
+        return record
     }
 
     // MARK: 読み書き

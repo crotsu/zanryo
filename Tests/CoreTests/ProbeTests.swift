@@ -361,14 +361,90 @@ func approx(_ window: RateWindow?, _ used: Double, _ resetsAt: Double) -> Bool {
             fiveHourResetsAt: empty.values.fiveHour?.resetsAt))
     }
 
-    @Test func 値は採用規則で取り込み成功時刻は新しい方() {
+    @Test func 得た枠はその問い合わせの値で置き換え得なかった枠は維持する() {
         var record = ProbeRecord()
-        record.applyProbe(Snapshot(fiveHour: RateWindow(usedPercentage: 40, resetsAt: 1000)), at: 50)
-        record.applyProbe(Snapshot(fiveHour: RateWindow(usedPercentage: 30, resetsAt: 1000),
+        record.applyProbe(Snapshot(fiveHour: RateWindow(usedPercentage: 40, resetsAt: 1000),
                                    sevenDay: RateWindow(usedPercentage: 10, resetsAt: 9000)), at: 40)
-        #expect(record.values.fiveHour == RateWindow(usedPercentage: 40, resetsAt: 1000))
+        // リセット時刻が前になった値（アカウントの切り替えなど）でも置き換える
+        record.applyProbe(Snapshot(fiveHour: RateWindow(usedPercentage: 5, resetsAt: 500)), at: 50)
+        #expect(record.values.fiveHour == RateWindow(usedPercentage: 5, resetsAt: 500))
         #expect(record.values.sevenDay == RateWindow(usedPercentage: 10, resetsAt: 9000))
         #expect(record.succeededAt == 50)
+    }
+
+    @Test func 未来の開始時刻はいまに縮める() {
+        let now: Double = 1_797_150_000
+        #expect(ProbeRecord(startedAt: now + 86400).restored(now: now).startedAt == now)
+        // 小さなずれ（許容の内）はそのまま
+        #expect(ProbeRecord(startedAt: now + 30).restored(now: now).startedAt == now + 30)
+        #expect(ProbeRecord(startedAt: now - 600).restored(now: now).startedAt == now - 600)
+    }
+
+    @Test func 未来の成功時刻の記録は成功時刻も値も使わない() {
+        let now: Double = 1_797_150_000
+        let future = ProbeRecord(
+            startedAt: now + 86400 - 5, succeededAt: now + 86400,
+            values: Snapshot(fiveHour: RateWindow(usedPercentage: 50, resetsAt: now + 86400 + 3600)))
+        let restored = future.restored(now: now)
+        #expect(restored.succeededAt == nil)
+        #expect(restored.values == Snapshot())
+        #expect(restored.startedAt == now)
+        // 起動時の値にも入らず，問い合わせも止まらない（新しい利用があれば5分後に問い合わせる）
+        let state = UsageState.startup(latest: nil, probe: restored)
+        #expect(state.fiveHour == nil && state.probedAt == nil)
+        #expect(!Probe.shouldProbe(
+            now: now, latestSessionActivity: now - 10, statuslineUpdatedAt: nil,
+            lastSucceededAt: state.probedAt, lastStartedAt: restored.startedAt))
+        #expect(Probe.shouldProbe(
+            now: now + 300, latestSessionActivity: now + 290, statuslineUpdatedAt: nil,
+            lastSucceededAt: state.probedAt, lastStartedAt: restored.startedAt))
+        // 直さなければ，時計が追いつくまで止まる
+        #expect(!Probe.shouldProbe(
+            now: now + 300, latestSessionActivity: now + 290, statuslineUpdatedAt: nil,
+            lastSucceededAt: future.succeededAt, lastStartedAt: now))
+        // 許容の内なら使う
+        let near = ProbeRecord(succeededAt: now + 30, values: Snapshot(fiveHour: RateWindow(usedPercentage: 1, resetsAt: now + 100)))
+        #expect(near.restored(now: now) == near)
+    }
+}
+
+@Suite struct StartupStateTests {
+    private let old = RateWindow(usedPercentage: 60, resetsAt: 10_000)
+    private let earlier = RateWindow(usedPercentage: 5, resetsAt: 8_000)
+
+    @Test func 枠ごとに新しい方の記録の値を使う() {
+        // latest.json の方が新しい: リセット時刻が前になった値でも latest.json の値を使う
+        let latest = Snapshot(updatedAt: 2000, fiveHour: earlier, sevenDay: nil)
+        let probe = ProbeRecord(startedAt: 990, succeededAt: 1000,
+                                values: Snapshot(fiveHour: old, sevenDay: RateWindow(usedPercentage: 30, resetsAt: 90_000)))
+        var state = UsageState.startup(latest: latest, probe: probe)
+        #expect(state.fiveHour == earlier)
+        // latest.json にその枠が無ければ，問い合わせの値を使う
+        #expect(state.sevenDay == RateWindow(usedPercentage: 30, resetsAt: 90_000))
+        #expect(state.updatedAt == 2000 && state.probedAt == 1000)
+        // その後に同じ latest.json を読み直しても変わらない
+        state.apply(latest)
+        #expect(state.fiveHour == earlier)
+    }
+
+    @Test func 問い合わせの方が新しければ問い合わせの値を使う() {
+        let latest = Snapshot(updatedAt: 1000, fiveHour: old)
+        let probe = ProbeRecord(succeededAt: 2000, values: Snapshot(fiveHour: earlier))
+        let state = UsageState.startup(latest: latest, probe: probe)
+        #expect(state.fiveHour == earlier)
+    }
+
+    @Test func 片方だけなら片方の値を使う() {
+        #expect(UsageState.startup(latest: nil, probe: nil) == UsageState())
+        let latest = Snapshot(updatedAt: 1000, fiveHour: old)
+        #expect(UsageState.startup(latest: latest, probe: nil) == UsageState(fiveHour: old, updatedAt: 1000))
+        // 成功していない記録（開始だけ）の値は使わない
+        let started = ProbeRecord(startedAt: 3000, values: Snapshot(fiveHour: earlier))
+        #expect(UsageState.startup(latest: latest, probe: started) == UsageState(fiveHour: old, updatedAt: 1000))
+        // updated_at の無い latest.json は，問い合わせより古いものとして扱う
+        let noTime = Snapshot(fiveHour: old)
+        let probe = ProbeRecord(succeededAt: 2000, values: Snapshot(fiveHour: earlier))
+        #expect(UsageState.startup(latest: noTime, probe: probe).fiveHour == earlier)
     }
 }
 

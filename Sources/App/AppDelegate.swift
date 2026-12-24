@@ -85,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
 
-        restoreProbeRecord()
+        restoreState()
         refresh()
         probeIfNeeded()
         fetchCodexIfNeeded()
@@ -157,16 +157,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var probeRecordURL: URL { dataDirectory.appendingPathComponent(ProbeRecord.fileName) }
 
-    /// 保存した問い合わせの記録を読み戻す．無い，壊れている場合は，前回の問い合わせが無いものとして扱う．
-    private func restoreProbeRecord() {
-        guard var record = ProbeRecord.load(from: probeRecordURL) else { return }
-        // 時計のずれで未来の時刻になっていたら，いまに縮める（問い合わせがいつまでも止まらないように）
-        let now = Date().timeIntervalSince1970
-        if let started = record.startedAt, started > now { record.startedAt = now }
-        probeRecord = record
-        if let succeededAt = record.succeededAt {
-            model.state.applyProbe(record.values, at: succeededAt)
-        }
+    /// 起動時に，保存した問い合わせの記録と latest.json から値を作る（仕様書 6.5 の起動直後の扱い）．
+    /// probe.json が無い，壊れている場合は，前回の問い合わせが無いものとして扱う．
+    private func restoreState() {
+        let record = ProbeRecord.load(from: probeRecordURL)?.restored(now: Date().timeIntervalSince1970)
+        probeRecord = record ?? ProbeRecord()
+        model.state = UsageState.startup(
+            latest: Snapshot.load(from: dataDirectory.appendingPathComponent("latest.json")), probe: record)
     }
 
     /// 問い合わせの記録を保存する．書けなくても動作は続ける（次の起動で前回の問い合わせが無いものとして扱うだけ）．
