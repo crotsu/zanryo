@@ -106,6 +106,96 @@ public enum Display {
         } + ModelScope.menuBarSegments(state.modelScopes, now: now)
     }
 
+    /// Claude Code の値（5時間枠か週枠の少なくとも一方）があるか．`latest.json`，`probe.json` から読み戻した値，
+    /// 問い合わせで得た値のどれでもよい．リセット時刻を過ぎた値（0 と出すもの）も含む．
+    public static func hasClaudeCodeValue(_ state: UsageState) -> Bool {
+        state.fiveHour != nil || state.sevenDay != nil
+    }
+
+    /// メニューバーに 5h と週の区画を出すか．Claude Code の値が無く，Codex の区画が1つ以上あるときだけ出さない
+    /// （Codex だけを使う人に意味のない `5h -- 週 --` を見せないため）．どちらも無いときは，項目が空にならないよう出す．
+    /// パネルで Claude Code の節を出すかも，これに合わせる．
+    public static func showsClaudeCodeWindows(_ state: UsageState, codex: CodexState?, now: Double) -> Bool {
+        hasClaudeCodeValue(state) || Codex.menuBarSegments(codex, now: now).isEmpty
+    }
+
+    /// メニューバーに出す区画のまとまり（Claude Code の区画，Codex の区画の順）．空のまとまりは描くときに詰める．
+    /// 5h と週を出さないときも，Fable の区画は今の規則（値が取れたときだけ）で Claude Code のまとまりに残す．
+    public static func menuBarGroups(_ state: UsageState, codex: CodexState?, now: Double) -> [[MenuBarSegment]] {
+        let claude = showsClaudeCodeWindows(state, codex: codex, now: now)
+            ? menuBarSegments(state, now: now)
+            : ModelScope.menuBarSegments(state.modelScopes, now: now)
+        return [claude, Codex.menuBarSegments(codex, now: now)]
+    }
+
+    /// 読み上げの文字列．メニューバーに出す区画を左から並べる（例: "5h 37 週 66 Cx 2"）．
+    public static func menuBarAccessibilityText(_ groups: [[MenuBarSegment]]) -> String {
+        groups.joined().map(\.text).joined(separator: " ")
+    }
+
+    /// メニューバーに出すもの一式．App はこれをそのまま描き，読み上げに使う．
+    public struct MenuBarContent: Equatable, Sendable {
+        /// 区画のまとまり（Claude Code の区画，Codex の区画の順）．空のまとまりは描くときに詰める
+        public var groups: [[MenuBarSegment]]
+        /// 読み上げの文字列（出す区画を左から並べたもの）
+        public var accessibilityText: String
+    }
+
+    /// メニューバーに出すもの（区画のまとまりと読み上げの文字列）．
+    public static func menuBarContent(_ state: UsageState, codex: CodexState?, now: Double) -> MenuBarContent {
+        let groups = menuBarGroups(state, codex: codex, now: now)
+        return MenuBarContent(groups: groups, accessibilityText: menuBarAccessibilityText(groups))
+    }
+
+    /// パネルに出す節と見出し．App はこれに従って節を並べる．
+    public struct PanelSections: Equatable, Sendable {
+        /// Claude Code の節（5時間枠，週枠，ペース，Fable 枠，最終更新時刻）を出すか
+        public var claudeCode: Bool
+        /// Codex の節を出すか（取得できているとき）
+        public var codex: Bool
+        /// 「Claude Code」「Codex」の見出しと，節の間の区切り線を出すか（両方の節を出すときだけ）
+        public var headings: Bool
+    }
+
+    /// パネルの節の出し分け．メニューバーで 5h と週を出さないとき（Claude Code の値が無く，Codex の区画があるとき）は，
+    /// Claude Code の節と見出し，区切り線を出さず，Codex の節だけを出す．Codex の節が無いときは見出しを付けない．
+    public static func panelSections(_ state: UsageState, codex: CodexState?, now: Double) -> PanelSections {
+        let claudeCode = showsClaudeCodeWindows(state, codex: codex, now: now)
+        let hasCodex = codex != nil
+        return PanelSections(claudeCode: claudeCode, codex: hasCodex, headings: claudeCode && hasCodex)
+    }
+
+    /// メニューバーに並べた1区画の位置（左端）と幅．
+    public struct PlacedSegment: Equatable, Sendable {
+        public var segment: MenuBarSegment
+        public var x: Double
+        public var width: Double
+    }
+
+    /// 区画を左から並べたときの位置．まとまりの中は `gap`，まとまりの間は `groupGap` を空ける．
+    /// 空のまとまりは詰める（先頭のまとまりが空なら，次のまとまりを左端から並べ，まとまりの間の隙間も空けない）．
+    /// - Parameter segmentWidth: 枠の名前から区画の幅を返す関数（文字の幅は描く側が測る）
+    public static func menuBarLayout(
+        _ groups: [[MenuBarSegment]], gap: Double, groupGap: Double, segmentWidth: (String) -> Double
+    ) -> [PlacedSegment] {
+        var result: [PlacedSegment] = []
+        var x = 0.0
+        for group in groups where !group.isEmpty {
+            if !result.isEmpty { x += groupGap - gap }
+            for segment in group {
+                let width = segmentWidth(segment.label)
+                result.append(PlacedSegment(segment: segment, x: x, width: width))
+                x += width + gap
+            }
+        }
+        return result
+    }
+
+    /// 全体の幅（最後の区画の右端）．区画が無ければ 0．
+    public static func menuBarWidth(_ layout: [PlacedSegment]) -> Double {
+        layout.last.map { $0.x + $0.width } ?? 0
+    }
+
     /// 区画の中での文字の詰め方．
     public struct SegmentFit: Equatable, Sendable {
         /// 区画の左右の余白
