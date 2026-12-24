@@ -6,8 +6,7 @@ import ZanryoCore
 /// パネルに渡す表示用の状態．
 @MainActor
 final class Model: ObservableObject {
-    @Published var state = UsageState()
-    /// Codex の利用枠．一度も取得できていない間は nil（区画も節も出さない）
+    @Published var status = "利用枠を取得中…"
     @Published var codex: CodexState?
     @Published var now = Date().timeIntervalSince1970
 }
@@ -20,24 +19,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var loginItem: NSMenuItem!
     private var notifyItem: NSMenuItem!
     private let notifier = LowNotifier()
-    private var watcher: DispatchSourceFileSystemObject?
     private var timer: Timer?
     private var appearanceObservation: NSKeyValueObservation?
 
-    // 問い合わせ（仕様書 6.5）
-    /// 走査または問い合わせの最中か（同時に2つ走らせない）
-    private var probing = false
-    /// 前回の問い合わせを始めた時刻（成功・失敗を問わない）
-    private var lastProbeStartedAt: Double?
-    /// 環境変数 ZANRYO_DISABLE_PROBE=1 で問い合わせを止められる（検証用）．
-    private let probeDisabled = ProcessInfo.processInfo.environment["ZANRYO_DISABLE_PROBE"] == "1"
-    /// セッション記録の置き場所．更新時刻だけを見る．
-    private let projectsDirectory = URL(
-        fileURLWithPath: Probe.projectsDirectory(
-            environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory()),
-        isDirectory: true)
-
-    // Codex の利用枠の取得（仕様書 6.6）
+    // Codex の利用枠の取得
     /// 走査または取得の最中か（同時に2つ走らせない）
     private var codexFetching = false
     /// 前回の取得を始めた時刻（成功・失敗を問わない）
@@ -49,15 +34,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fileURLWithPath: Codex.sessionsDirectory(
             environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory()),
         isDirectory: true)
-
-    /// latest.json を置くディレクトリ．環境変数 ZANRYO_DATA_DIR で切り替えられる（検証用）．
-    private let dataDirectory: URL = {
-        if let dir = ProcessInfo.processInfo.environment["ZANRYO_DATA_DIR"], !dir.isEmpty {
-            return URL(fileURLWithPath: dir, isDirectory: true)
-        }
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("zanryo", isDirectory: true)
-    }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -86,15 +62,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         refresh()
-        probeIfNeeded()
         fetchCodexIfNeeded()
         requestNotificationAuthorization()
-        startWatching()
         // 1分ごとに再描画し，問い合わせが要るかを判定する．メニューを開いている間も動くよう common モードに登録する．
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.refresh()
-                self?.probeIfNeeded()
                 self?.fetchCodexIfNeeded()
             }
         }
@@ -104,64 +77,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: 更新
 
-    /// latest.json を読み直し，表示を更新する．
     private func refresh() {
-        if let snapshot = Snapshot.load(from: dataDirectory.appendingPathComponent("latest.json")) {
-            model.state.apply(snapshot)
-        }
         model.now = Date().timeIntervalSince1970
         updateMenuBar()
         panelHost.frame.size = panelHost.fittingSize
-        notifier.check(state: model.state, codex: model.codex, now: model.now)
-    }
-
-    // MARK: 問い合わせ
-
-    /// 契機（仕様書 6.5）を満たしていれば，claude コマンドで使用率を問い合わせる．
-    /// セッション記録の走査とコマンドの実行はメインスレッドの外で行う．
-    private func probeIfNeeded() {
-        guard !probeDisabled, !probing,
-              Probe.isDue(
-                now: Date().timeIntervalSince1970, statuslineUpdatedAt: model.state.updatedAt,
-                lastStartedAt: lastProbeStartedAt),
-              let executable = Probe.claudePath(
-                environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory(),
-                isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
-        else { return }
-        probing = true
-        Task {
-            defer { probing = false }
-            let directory = projectsDirectory
-            let activity = await Self.background { Probe.latestSessionActivity(in: directory) }
-            let now = Date().timeIntervalSince1970
-            guard Probe.shouldProbe(
-                now: now, latestSessionActivity: activity, statuslineUpdatedAt: model.state.updatedAt,
-                lastSucceededAt: model.state.probedAt, lastStartedAt: lastProbeStartedAt)
-            else { return }
-            lastProbeStartedAt = now
-            // 成功かどうかは，値を読み取れたかどうかで決める（終了コードは見ない）．
-            // 読み取れなければ黙って無視し，今の値を維持する
-            guard let output = await Self.background({ Probe.run(executable: executable) }),
-                  let snapshot = Probe.parse(output)
-            else { return }
-            model.state.applyProbe(snapshot, at: Date().timeIntervalSince1970)
-            refresh()
-        }
+        notifier.check(codex: model.codex, now: model.now)
     }
 
     // MARK: Codex
 
-    /// 契機（仕様書 6.6）を満たしていれば，codex コマンドで Codex の利用枠を取得する．
+    /// 契機を満たしていれば，codex コマンドで Codex の利用枠を取得する．
     /// 一度も成功していない間（起動直後を含む）は，走査せずに取得する．
     /// 成功した後は，セッション記録に新しい更新があるときだけ取得する．
     /// セッション記録の走査とコマンドの実行はメインスレッドの外で行う．
     private func fetchCodexIfNeeded() {
-        guard !codexDisabled, !codexFetching,
-              Codex.isDue(now: Date().timeIntervalSince1970, lastStartedAt: lastCodexStartedAt),
-              let executable = Codex.codexPath(
+        guard !codexDisabled else {
+            model.status = "利用枠の取得は無効です"
+            return
+        }
+        guard !codexFetching,
+              Codex.isDue(now: Date().timeIntervalSince1970, lastStartedAt: lastCodexStartedAt) else { return }
+        guard let executable = Codex.codexPath(
                 environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory(),
                 isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
-        else { return }
+        else {
+            model.status = "Codex CLI が見つかりません"
+            refresh()
+            return
+        }
         codexFetching = true
         Task {
             defer { codexFetching = false }
@@ -169,17 +112,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var activity: Double?
             if hasSucceeded {
                 let directory = codexSessionsDirectory
-                activity = await Self.background { Probe.latestSessionActivity(in: directory) }
+                activity = await Self.background { Codex.latestSessionActivity(in: directory) }
             }
             guard Codex.shouldFetch(
                 now: Date().timeIntervalSince1970, latestSessionActivity: activity,
                 lastStartedAt: lastCodexStartedAt, hasSucceeded: hasSucceeded)
             else { return }
             lastCodexStartedAt = Date().timeIntervalSince1970
-            // 起動できない，時間切れ，読めない応答は黙って無視し，今の値を維持する
+            if !hasSucceeded { model.status = "利用枠を取得中…" }
             guard let output = await Self.background({ Codex.run(executable: executable) }),
                   let windows = Codex.parse(output)
-            else { return }
+            else {
+                model.status = "取得できませんでした。Codex CLI のログイン状態と接続を確認してください。"
+                refresh()
+                return
+            }
+            model.status = ""
             // 取得した値はそのまま採用する
             model.codex = CodexState(windows: windows, fetchedAt: Date().timeIntervalSince1970)
             refresh()
@@ -202,28 +150,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// メニューバーの画像（文字の後ろに使用率バー）を作り直す．
     private func updateMenuBar() {
         guard let button = statusItem.button else { return }
-        // Claude Code の区画の右に，Codex の区画（取得できているときだけ）を並べる
-        let groups = [
-            Display.menuBarSegments(model.state, now: model.now),
-            Codex.menuBarSegments(model.codex, now: model.now),
-        ]
+        let segments = Codex.menuBarSegments(model.codex, now: model.now)
         let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        button.image = GaugeImage.make(groups: groups, dark: dark)
-        button.setAccessibilityLabel(groups.joined().map(\.text).joined(separator: " "))
-    }
-
-    /// ディレクトリを監視する．latest.json は mv で置き換えられるため，ファイルではなくディレクトリを見る．
-    private func startWatching() {
-        try? FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
-        let fd = open(dataDirectory.path, O_EVTONLY)
-        guard fd >= 0 else { return }  // 監視できなくても1分ごとの読み直しで追従する
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
-        source.setEventHandler { [weak self] in
-            MainActor.assumeIsolated { self?.refresh() }
-        }
-        source.setCancelHandler { close(fd) }
-        source.resume()
-        watcher = source
+        button.image = GaugeImage.make(segments: segments, dark: dark)
+        button.setAccessibilityLabel(segments.map(\.text).joined(separator: " "))
     }
 
     // MARK: メニュー

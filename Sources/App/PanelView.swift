@@ -6,22 +6,14 @@ struct PanelView: View {
     @ObservedObject var model: Model
 
     var body: some View {
-        let state = model.state
         let now = model.now
         VStack(alignment: .leading, spacing: 12) {
-            // Codex の節があるときだけ，どちらの値かが分かるよう見出しを付ける
-            if model.codex != nil {
-                SectionHeading(title: "Claude Code")
+            Text("Codex").font(.headline)
+            if !model.status.isEmpty {
+                Text(model.status).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            WindowSection(title: "5時間枠", window: state.fiveHour, now: now, resetText: Display.timeText)
-            VStack(alignment: .leading, spacing: 4) {
-                WindowSection(title: "週枠", window: state.sevenDay, now: now, resetText: Display.dateTimeText)
-                PaceLine(window: state.sevenDay, now: now)
-            }
-            UpdatedLine(updatedAt: state.lastUpdatedAt, now: now)
             if let codex = model.codex {
-                Divider()
-                SectionHeading(title: "Codex")
                 ForEach(Array(codex.windows.enumerated()), id: \.offset) { _, item in
                     CodexWindowSection(item: item, now: now)
                 }
@@ -33,15 +25,6 @@ struct PanelView: View {
         .frame(width: 260, alignment: .leading)
     }
 
-}
-
-/// 節の見出し（"Claude Code"，"Codex"）．
-private struct SectionHeading: View {
-    let title: String
-
-    var body: some View {
-        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-    }
 }
 
 /// Codex の1つの枠．週枠には消費ペースも出す．

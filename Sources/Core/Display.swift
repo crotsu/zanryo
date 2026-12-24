@@ -96,13 +96,6 @@ public enum Display {
 
     // MARK: メニューバー
 
-    public static func menuBarSegments(_ state: UsageState, now: Double) -> [MenuBarSegment] {
-        [("5h", state.fiveHour), ("週", state.sevenDay)].map { label, window in
-            let used = usedPercent(window, now: now)
-            return MenuBarSegment(label: label, value: menuBarValueText(used), used: used)
-        }
-    }
-
     /// 区画の中での文字の詰め方．
     public struct SegmentFit: Equatable, Sendable {
         /// 区画の左右の余白
