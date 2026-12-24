@@ -30,17 +30,19 @@ public struct Pace: Equatable, Sendable {
 
 /// メニューバーに出す1枠分の表示．
 public struct MenuBarSegment: Equatable, Sendable {
-    /// 枠の名前（"5h"，"週"）
+    /// 枠の名前（"5h"，"週"，"Fa"）
     public var label: String
     /// 使用率の文字．メニューバーでは「%」を省く（"37"，"--"）
     public var value: String
     /// 使用率（整数%）．値が無い枠は nil
     public var used: Int?
+    /// 上限に達しているか（モデル専用の枠だけが持つ）．true なら使用率にかかわらずバーを赤にする
+    public var atLimit: Bool = false
 
-    /// 読み上げなどに使う1行の文字列（例: "5h 37"）
-    public var text: String { "\(label) \(value)" }
-    /// バーの色．値が無い枠は nil（バーなし）
-    public var color: GaugeColor? { Display.gaugeColor(used: used) }
+    /// 読み上げなどに使う1行の文字列（例: "5h 37"．上限に達していれば "Fa 100 上限"）
+    public var text: String { atLimit ? "\(label) \(value) 上限" : "\(label) \(value)" }
+    /// バーの色．値が無い枠は nil（バーなし）．上限に達していれば赤
+    public var color: GaugeColor? { atLimit ? .red : Display.gaugeColor(used: used) }
     /// バーを塗る割合 0〜1
     public var fillFraction: Double { Display.gaugeFraction(used: used) }
 }
@@ -96,11 +98,12 @@ public enum Display {
 
     // MARK: メニューバー
 
+    /// Claude Code の区画．5時間枠，週枠の順に並べ，Fable の枠（判別できるときだけ）を後ろに足す．
     public static func menuBarSegments(_ state: UsageState, now: Double) -> [MenuBarSegment] {
         [("5h", state.fiveHour), ("週", state.sevenDay)].map { label, window in
             let used = usedPercent(window, now: now)
             return MenuBarSegment(label: label, value: menuBarValueText(used), used: used)
-        }
+        } + ModelScope.menuBarSegments(state.modelScopes, now: now)
     }
 
     /// 区画の中での文字の詰め方．

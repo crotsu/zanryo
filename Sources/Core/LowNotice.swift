@@ -4,6 +4,8 @@ import Foundation
 public enum WindowKind: String, CaseIterable, Sendable {
     case fiveHour
     case sevenDay
+    /// Fable の枠（モデル専用の枠がちょうど1つのとき．仕様書 6.7）
+    case fable
 }
 
 /// 使用率が高くなったことを知らせる通知1件．
@@ -29,12 +31,15 @@ public struct LowNotice: Equatable, Sendable {
             let window: RateWindow? = switch kind {
             case .fiveHour: state.fiveHour
             case .sevenDay: state.sevenDay
+            case .fable: ModelScope.fable(state.modelScopes)?.window
             }
             guard let window, let used = usedIfDue(window, now: now, lastNotified: notified[kind])
             else { return nil }
             let title = switch kind {
             case .fiveHour: "5時間枠の使用率が\(threshold)%を超えました"
             case .sevenDay: "週枠の使用率が\(threshold)%を超えました"
+            // 枠の長さが分からないため「週枠」などとは書かない
+            case .fable: "Fableの枠の使用率が\(threshold)%を超えました"
             }
             let time = Display.remainingTimeText(resetsAt: window.resetsAt, now: now)
             return LowNotice(

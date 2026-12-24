@@ -73,6 +73,8 @@ public enum Probe {
     /// 標準出力（1行に1つのJSON）から `rate_limit_event` の `rate_limit_info.unifiedWindows` を読む．
     /// 使用率 = utilization × 100．読める枠が1つも無ければ nil を返す．
     /// 関係ない行，壊れた行，項目が欠けた枠は無視する．該当する行が複数あれば，枠ごとに後の行を使う．
+    /// 同じ `rate_limit_info` の `usageScopes`（モデル専用の枠．仕様書 6.7）も読む．
+    /// 読めた行のうち後の行のものを使い，どの行でも読めなければ nil のままにする．
     public static func parse(_ output: Data) -> Snapshot? {
         var result = Snapshot()
         for line in output.split(separator: UInt8(ascii: "\n")) {
@@ -83,6 +85,7 @@ public enum Probe {
             else { continue }
             if let w = window(windows["five_hour"]) { result.fiveHour = w }
             if let w = window(windows["seven_day"]) { result.sevenDay = w }
+            if let scopes = ModelScope.parse(info["usageScopes"]) { result.modelScopes = scopes }
         }
         return result.fiveHour == nil && result.sevenDay == nil ? nil : result
     }

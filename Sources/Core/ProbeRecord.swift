@@ -2,7 +2,7 @@ import Foundation
 
 /// 問い合わせ（仕様書 6.5）の記録．起動し直しても，問い合わせで反映済みの利用をきっかけに
 /// もう一度問い合わせないよう，データの置き場所に `probe.json` として保存し，起動時に読み戻す．
-/// 保存するのは時刻と使用率などの数値だけ．
+/// 保存するのは時刻と使用率などの数値と，上限に達しているかの真偽値だけ（枠のIDなど，応答から写した識別子は保存しない）．
 ///
 /// 形式（使用率とリセット時刻は `latest.json` の `rate_limits` と同じ形．枠が増えたら `rate_limits` に足す）:
 /// 各枠の `observed_at` は，その枠の値を実際に問い合わせで得た時刻（応答に無く維持しただけの枠には付け直さない）．
@@ -12,6 +12,15 @@ import Foundation
 ///                  "seven_day": {"used_percentage": 41.2, "resets_at": 1797600000, "observed_at": 1797140000}}}
 /// ```
 /// `observed_at` の無い前の形式は，`succeeded_at` を各枠の時刻として読む．
+///
+/// モデル専用の枠（仕様書 6.7）は `model_scopes` に置く．`observed_at` はその一覧を問い合わせで得た時刻，
+/// `scopes` は枠ごとの使用率，リセット時刻，上限に達しているか．枠のIDは保存しない（応答から写した識別子を
+/// 手元に残さないため）．`scopes` が空の配列なら，契約にモデル専用の枠が無いことを表す．
+/// ```json
+/// "model_scopes": {"observed_at": 1797150005,
+///                  "scopes": [{"used_percentage": 100, "resets_at": 1797458400, "at_limit": true}]}
+/// ```
+/// `model_scopes` の無い記録（前の形式を含む）は，モデル専用の枠の値が無いものとして読む．
 public struct ProbeRecord: Equatable, Sendable {
     /// 前回の問い合わせを始めた時刻（成功・失敗を問わない）
     public var startedAt: Double?
@@ -21,19 +30,31 @@ public struct ProbeRecord: Equatable, Sendable {
     public var values: Snapshot
     /// 枠ごとの，その値を実際に得た時刻．キーは `rate_limits` の枠の名前（`five_hour` など）
     public var observedAt: [String: Double]
+    /// 問い合わせで得たモデル専用の枠（仕様書 6.7）．得たことが無ければ nil，枠が無い契約なら空の配列．
+    /// 読み戻した枠のIDは保存していないため，`restoredID` で付け直したものになる
+    public var modelScopes: [ModelScope]?
+    /// `modelScopes` を問い合わせで得た時刻
+    public var modelScopesObservedAt: Double?
 
     public static let fileName = "probe.json"
     static let fiveHourKey = "five_hour"
     static let sevenDayKey = "seven_day"
+    static let modelScopesKey = "model_scopes"
+
+    /// 読み戻したモデル専用の枠に付けるID（"#1"，"#2"…）．応答の枠のIDとは別の形にして，
+    /// 起動後の問い合わせでは同じIDの枠として扱わない（その応答の値をそのまま採用する）
+    public static func restoredID(_ index: Int) -> String { "#\(index + 1)" }
 
     public init(
         startedAt: Double? = nil, succeededAt: Double? = nil, values: Snapshot = Snapshot(),
-        observedAt: [String: Double] = [:]
+        observedAt: [String: Double] = [:], modelScopes: [ModelScope]? = nil, modelScopesObservedAt: Double? = nil
     ) {
         self.startedAt = startedAt
         self.succeededAt = succeededAt
         self.values = values
         self.observedAt = observedAt
+        self.modelScopes = modelScopes
+        self.modelScopesObservedAt = modelScopesObservedAt
     }
 
     /// 5時間枠の値を得た時刻．枠ごとの時刻が無ければ成功時刻．値が無ければ nil．
@@ -57,6 +78,8 @@ public struct ProbeRecord: Equatable, Sendable {
         }
         if let w = snapshot.fiveHour { values.fiveHour = w; observedAt[Self.fiveHourKey] = time }
         if let w = snapshot.sevenDay { values.sevenDay = w; observedAt[Self.sevenDayKey] = time }
+        // モデル専用の枠も，応答にあればその値と時刻で置き換え，無ければ（nil）維持する．空の配列は空として残す
+        if let scopes = snapshot.modelScopes { modelScopes = scopes; modelScopesObservedAt = time }
         succeededAt = time
     }
 
@@ -74,6 +97,8 @@ public struct ProbeRecord: Equatable, Sendable {
             record.succeededAt = nil
             record.values = Snapshot()
             record.observedAt = [:]
+            record.modelScopes = nil
+            record.modelScopesObservedAt = nil
         }
         // 枠ごとの時刻が未来の枠も使わない
         if let t = record.observedAt[Self.fiveHourKey], t > now + Self.futureTolerance {
@@ -83,6 +108,10 @@ public struct ProbeRecord: Equatable, Sendable {
         if let t = record.observedAt[Self.sevenDayKey], t > now + Self.futureTolerance {
             record.values.sevenDay = nil
             record.observedAt[Self.sevenDayKey] = nil
+        }
+        if let t = record.modelScopesObservedAt, t > now + Self.futureTolerance {
+            record.modelScopes = nil
+            record.modelScopesObservedAt = nil
         }
         return record
     }
@@ -100,10 +129,37 @@ public struct ProbeRecord: Equatable, Sendable {
         for (key, window) in [(fiveHourKey, values.fiveHour), (sevenDayKey, values.sevenDay)] where window != nil {
             if let t = Snapshot.number((limits?[key] as? [String: Any])?["observed_at"]) { observedAt[key] = t }
         }
+        let succeededAt = Snapshot.number(root["succeeded_at"])
+        let scopes = modelScopes(root[modelScopesKey])
         return ProbeRecord(
             startedAt: Snapshot.number(root["started_at"]),
-            succeededAt: Snapshot.number(root["succeeded_at"]),
-            values: values, observedAt: observedAt)
+            succeededAt: succeededAt,
+            values: values, observedAt: observedAt,
+            modelScopes: scopes?.scopes,
+            modelScopesObservedAt: scopes.flatMap { $0.observedAt ?? succeededAt })
+    }
+
+    /// `model_scopes` を読む．無い，型が合わない，枠のどれかが壊れている場合は nil（値が無いものとして扱う）．
+    private static func modelScopes(_ value: Any?) -> (scopes: [ModelScope], observedAt: Double?)? {
+        guard let dict = value as? [String: Any], let list = dict["scopes"] as? [Any] else { return nil }
+        var scopes: [ModelScope] = []
+        for (index, item) in list.enumerated() {
+            guard let entry = item as? [String: Any],
+                  let used = Snapshot.number(entry["used_percentage"]),
+                  let resets = Snapshot.number(entry["resets_at"])
+            else { return nil }
+            let atLimit: Bool
+            switch entry["at_limit"] {
+            case nil, is NSNull:
+                atLimit = false
+            case let n as NSNumber where CFGetTypeID(n) == CFBooleanGetTypeID():
+                atLimit = n.boolValue
+            default:
+                return nil
+            }
+            scopes.append(ModelScope(id: restoredID(index), usedPercentage: used, resetsAt: resets, atLimit: atLimit))
+        }
+        return (scopes, Snapshot.number(dict["observed_at"]))
     }
 
     /// ファイルから読み取る．ファイルが無い，空，壊れている場合は nil．
@@ -121,7 +177,18 @@ public struct ProbeRecord: Equatable, Sendable {
         if let w = values.fiveHour { limits[Self.fiveHourKey] = Self.window(w, observedAt: fiveHourObservedAt) }
         if let w = values.sevenDay { limits[Self.sevenDayKey] = Self.window(w, observedAt: sevenDayObservedAt) }
         if !limits.isEmpty { root["rate_limits"] = limits }
-        // 辞書は数値と文字列だけなので失敗しない
+        if let modelScopes {
+            // 枠のIDは書かない
+            var dict: [String: Any] = [
+                "scopes": modelScopes.map {
+                    ["used_percentage": $0.window.usedPercentage, "resets_at": $0.window.resetsAt, "at_limit": $0.atLimit]
+                        as [String: Any]
+                },
+            ]
+            if let modelScopesObservedAt { dict["observed_at"] = modelScopesObservedAt }
+            root[Self.modelScopesKey] = dict
+        }
+        // 辞書は数値，真偽値，配列と辞書だけなので失敗しない
         return (try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])) ?? Data("{}".utf8)
     }
 
