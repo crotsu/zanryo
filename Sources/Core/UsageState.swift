@@ -8,6 +8,11 @@ public struct UsageState: Equatable, Sendable {
     public var updatedAt: Double?
     /// 問い合わせ（仕様書 6.5）が最後に成功した（値を読み取れた）時刻
     public var probedAt: Double?
+    /// 起動時の値（`startup`）を作るときに考慮した `latest.json` の記録．これと同じ記録（`updated_at` と各枠の値が
+    /// すべて同じ）は `apply` で取り込み直さない（起動直後や1分ごとの読み直しで，選んだ値を採用規則で古い値に戻さないため）．
+    /// 違う記録を取り込んだら消す．時刻では比べないので，未来の `updated_at`，同じ秒に書かれた別の内容，
+    /// `updated_at` の無い記録も扱える
+    public var startupLatest: Snapshot?
 
     /// 最終更新時刻．ステータスライン由来（`updatedAt`）と問い合わせ由来（`probedAt`）の新しい方．
     public var lastUpdatedAt: Double? {
@@ -23,7 +28,35 @@ public struct UsageState: Equatable, Sendable {
         self.updatedAt = updatedAt
     }
 
+    /// 起動時の値．枠ごとに，`latest.json` の `updated_at` と，問い合わせでその枠の値を得た時刻のうち
+    /// 新しい方の記録の値を使う（その記録にその枠が無ければ他方の値）．採用規則を使わないのは，
+    /// アカウントの切り替えやリセット時刻の前倒しでリセット時刻が前になった新しい値を，「古い枠」として無視しないため．
+    /// 起動後の取り込みは採用規則による．時刻の無い記録は最も古いものとして扱う．同じ時刻なら `latest.json` を使う．
+    /// 成功していない記録（成功時刻が無い）の値は使わない．
+    public static func startup(latest: Snapshot?, probe: ProbeRecord?) -> UsageState {
+        let succeeded = probe?.succeededAt != nil
+        let latestAt = latest?.updatedAt ?? -.infinity
+        func pick(_ fromLatest: RateWindow?, _ fromProbe: RateWindow?, _ probeAt: Double?) -> RateWindow? {
+            guard succeeded, let fromProbe, let probeAt else { return fromLatest }
+            guard let fromLatest else { return fromProbe }
+            return latestAt >= probeAt ? fromLatest : fromProbe
+        }
+        var state = UsageState(
+            fiveHour: pick(latest?.fiveHour, probe?.values.fiveHour, probe?.fiveHourObservedAt),
+            sevenDay: pick(latest?.sevenDay, probe?.values.sevenDay, probe?.sevenDayObservedAt),
+            updatedAt: latest?.updatedAt)
+        state.probedAt = succeeded ? probe?.succeededAt : nil
+        state.startupLatest = latest
+        return state
+    }
+
+    /// `latest.json` を1回読んだ結果を，採用規則で取り込む．起動時の値を作るときに考慮した記録と同じ記録
+    /// （`startupLatest`）は取り込み直さない．
     public mutating func apply(_ snapshot: Snapshot) {
+        if let considered = startupLatest {
+            if considered == snapshot { return }
+            startupLatest = nil
+        }
         fiveHour = Self.adopt(held: fiveHour, new: snapshot.fiveHour)
         sevenDay = Self.adopt(held: sevenDay, new: snapshot.sevenDay)
         if let new = snapshot.updatedAt {

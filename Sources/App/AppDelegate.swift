@@ -27,8 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // 問い合わせ（仕様書 6.5）
     /// 走査または問い合わせの最中か（同時に2つ走らせない）
     private var probing = false
-    /// 前回の問い合わせを始めた時刻（成功・失敗を問わない）
-    private var lastProbeStartedAt: Double?
+    /// 前回の問い合わせの記録（開始時刻，成功時刻，得た値）．probe.json に保存し，起動時に読み戻す
+    private var probeRecord = ProbeRecord()
     /// 環境変数 ZANRYO_DISABLE_PROBE=1 で問い合わせを止められる（検証用）．
     private let probeDisabled = ProcessInfo.processInfo.environment["ZANRYO_DISABLE_PROBE"] == "1"
     /// セッション記録の置き場所．更新時刻だけを見る．
@@ -85,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
 
+        restoreState()
         refresh()
         probeIfNeeded()
         fetchCodexIfNeeded()
@@ -123,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !probeDisabled, !probing,
               Probe.isDue(
                 now: Date().timeIntervalSince1970, statuslineUpdatedAt: model.state.updatedAt,
-                lastStartedAt: lastProbeStartedAt),
+                lastStartedAt: probeRecord.startedAt),
               let executable = Probe.claudePath(
                 environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory(),
                 isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
@@ -136,17 +137,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let now = Date().timeIntervalSince1970
             guard Probe.shouldProbe(
                 now: now, latestSessionActivity: activity, statuslineUpdatedAt: model.state.updatedAt,
-                lastSucceededAt: model.state.probedAt, lastStartedAt: lastProbeStartedAt)
+                lastSucceededAt: model.state.probedAt, lastStartedAt: probeRecord.startedAt,
+                fiveHourResetsAt: model.state.fiveHour?.resetsAt)
             else { return }
-            lastProbeStartedAt = now
+            probeRecord.startedAt = now
+            saveProbeRecord()
             // 成功かどうかは，値を読み取れたかどうかで決める（終了コードは見ない）．
             // 読み取れなければ黙って無視し，今の値を維持する
             guard let output = await Self.background({ Probe.run(executable: executable) }),
                   let snapshot = Probe.parse(output)
             else { return }
-            model.state.applyProbe(snapshot, at: Date().timeIntervalSince1970)
+            let succeededAt = Date().timeIntervalSince1970
+            model.state.applyProbe(snapshot, at: succeededAt)
+            probeRecord.applyProbe(snapshot, at: succeededAt)
+            saveProbeRecord()
             refresh()
         }
+    }
+
+    private var probeRecordURL: URL { dataDirectory.appendingPathComponent(ProbeRecord.fileName) }
+
+    /// 起動時に，保存した問い合わせの記録と latest.json から値を作る（仕様書 6.5 の起動直後の扱い）．
+    /// probe.json が無い，壊れている場合は，前回の問い合わせが無いものとして扱う．
+    private func restoreState() {
+        let record = ProbeRecord.load(from: probeRecordURL)?.restored(now: Date().timeIntervalSince1970)
+        probeRecord = record ?? ProbeRecord()
+        model.state = UsageState.startup(
+            latest: Snapshot.load(from: dataDirectory.appendingPathComponent("latest.json")), probe: record)
+    }
+
+    /// 問い合わせの記録を保存する．書けなくても動作は続ける（次の起動で前回の問い合わせが無いものとして扱うだけ）．
+    private func saveProbeRecord() {
+        try? probeRecord.save(to: probeRecordURL)
     }
 
     // MARK: Codex

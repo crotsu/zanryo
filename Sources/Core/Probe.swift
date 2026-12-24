@@ -106,18 +106,21 @@ public enum Probe {
         return true
     }
 
-    /// いま問い合わせるべきかを返す．`isDue` の条件に加えて，セッション記録の最も新しい更新時刻が，
-    /// 手元の値の最終更新（ステータスライン由来の `updated_at` と前回の問い合わせ成功時刻の新しい方）
-    /// より後であり，かつ前回の問い合わせの開始（成功・失敗を問わない）より後であることを求める．
-    /// 後者により，失敗した後は新しい利用があるまで再試行しない．セッション記録が無ければ問い合わせない．
+    /// いま問い合わせるべきかを返す．`isDue` の条件に加えて，次のすべてを求める．
+    /// - セッション記録の最も新しい更新時刻が，手元の値の最終更新（ステータスライン由来の `updated_at` と
+    ///   前回の問い合わせ成功時刻の新しい方）より後であり，かつ前回の問い合わせの開始（成功・失敗を問わない）より後である．
+    ///   後者により，失敗した後は新しい利用があるまで再試行しない．
+    /// - いま動いている5時間枠がありうる（`hasActiveWindow`）．問い合わせが新しい5時間枠を始めないようにする．
+    /// セッション記録が無ければ問い合わせない．
     /// - Parameters:
     ///   - latestSessionActivity: セッション記録（`*.jsonl`）の最も新しい更新時刻．無ければ nil
     ///   - statuslineUpdatedAt: ステータスライン由来の `updated_at`
     ///   - lastSucceededAt: 前回の問い合わせが成功した（値を読み取れた）時刻
     ///   - lastStartedAt: 前回の問い合わせを始めた時刻
+    ///   - fiveHourResetsAt: 保持している5時間枠のリセット時刻．無ければ nil
     public static func shouldProbe(
         now: Double, latestSessionActivity: Double?, statuslineUpdatedAt: Double?,
-        lastSucceededAt: Double?, lastStartedAt: Double?
+        lastSucceededAt: Double?, lastStartedAt: Double?, fiveHourResetsAt: Double? = nil
     ) -> Bool {
         guard isDue(now: now, statuslineUpdatedAt: statuslineUpdatedAt, lastStartedAt: lastStartedAt),
               let activity = latestSessionActivity
@@ -127,6 +130,20 @@ public enum Probe {
            activity <= latest {
             return false
         }
+        return hasActiveWindow(now: now, latestSessionActivity: activity, fiveHourResetsAt: fiveHourResetsAt)
+    }
+
+    /// 5時間枠の長さ（秒）
+    public static let fiveHourWindow: Double = 5 * 3600
+
+    /// 最後の利用を含む5時間枠が，いまも動いている可能性があるかを返す．無いと分かるときは false．
+    /// - 最後の利用が5時間より前: その利用を含む枠は，遅くとも利用の5時間後に終わっている．
+    /// - 保持している5時間枠のリセット時刻を過ぎていて，最後の利用がそのリセット時刻より前:
+    ///   その枠は終わっており，リセットの後に利用が無いので，新しい枠も始まっていない．
+    /// どちらでもなければ true（いま使っているときを含む）．
+    public static func hasActiveWindow(now: Double, latestSessionActivity activity: Double, fiveHourResetsAt: Double?) -> Bool {
+        if now - activity >= fiveHourWindow { return false }
+        if let resets = fiveHourResetsAt, resets <= now, activity < resets { return false }
         return true
     }
 
