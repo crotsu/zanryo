@@ -2,8 +2,8 @@ import Foundation
 import Testing
 @testable import ZanryoCore
 
-/// `account/rateLimits/read` の応答（2026-12-13 実測の形．使う部分以外は省略し，アカウントに結びつく値は入れていない）
-private let measuredResponse = #"{"id":2,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":2,"windowDurationMins":10080,"resetsAt":1797693171},"secondary":null,"planType":"prolite"}}}"#
+/// `account/rateLimits/read` の応答（2026-12-13 実測の形．使う部分以外は省略し，アカウントに結びつく値は入れていない．planType は架空の値）
+private let measuredResponse = #"{"id":2,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":2,"windowDurationMins":10080,"resetsAt":1797693171},"secondary":null,"planType":"plus"}}}"#
 
 /// primary が5時間枠，secondary が週枠の契約を想定した応答
 private let twoWindowResponse = #"{"id":2,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":1797160000},"secondary":{"usedPercent":3,"windowDurationMins":10080,"resetsAt":1797693171},"planType":"plus"}}}"#
