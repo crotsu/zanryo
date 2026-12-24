@@ -226,10 +226,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let button = statusItem.button else { return }
         // Claude Code の区画の右に，Codex の区画（取得できているときだけ）を並べる．
         // Claude Code の値が無く Codex の区画があるときは，5h と週を出さない
-        let groups = Display.menuBarGroups(model.state, codex: model.codex, now: model.now)
+        // （区画と読み上げの文字列は Core の `Display.menuBarContent` が決める）
+        let content = Display.menuBarContent(model.state, codex: model.codex, now: model.now)
         let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        button.image = GaugeImage.make(groups: groups, dark: dark)
-        button.setAccessibilityLabel(Display.menuBarAccessibilityText(groups))
+        button.image = GaugeImage.make(content, dark: dark)
+        button.setAccessibilityLabel(content.accessibilityText)
     }
 
     /// ディレクトリを監視する．latest.json は mv で置き換えられるため，ファイルではなくディレクトリを見る．

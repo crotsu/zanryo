@@ -8,13 +8,13 @@ struct PanelView: View {
     var body: some View {
         let state = model.state
         let now = model.now
-        // メニューバーで 5h と週を出さないとき（Claude Code の値が無く，Codex の節があるとき）は，
-        // Claude Code の節と見出しを出さず，Codex の節だけを出す
-        let showsClaudeCode = Display.showsClaudeCodeWindows(state, codex: model.codex, now: now)
+        // 節と見出しの出し分けは Core の `Display.panelSections` が決める（メニューバーで 5h と週を出さないときは，
+        // Claude Code の節と見出しを出さず，Codex の節だけを出す）
+        let sections = Display.panelSections(state, codex: model.codex, now: now)
         VStack(alignment: .leading, spacing: 12) {
-            if showsClaudeCode {
-                // Codex の節があるときだけ，どちらの値かが分かるよう見出しを付ける
-                if model.codex != nil {
+            if sections.claudeCode {
+                // 両方の節を出すときだけ，どちらの値かが分かるよう見出しを付ける
+                if sections.headings {
                     SectionHeading(title: "Claude Code")
                 }
                 WindowSection(title: "5時間枠", window: state.fiveHour, now: now, resetText: Display.timeText)
@@ -32,8 +32,8 @@ struct PanelView: View {
                 }
                 UpdatedLine(updatedAt: state.lastUpdatedAt, now: now)
             }
-            if let codex = model.codex {
-                if showsClaudeCode {
+            if sections.codex, let codex = model.codex {
+                if sections.headings {
                     Divider()
                     SectionHeading(title: "Codex")
                 }

@@ -31,10 +31,12 @@ Claude Code と Codex の利用枠を，どれだけ使ったかをいつでも�
 
 - macOS 14 以降．開発時の環境は macOS 27.2，Apple Silicon で，それ以外の版と Intel の Mac では確かめていない．
 - Swift 6 以降（Xcode，または Command Line Tools．Command Line Tools は `xcode-select --install` で入る）．
-- jq（記録用の断片が使う）．macOS 27 では `/usr/bin/jq` にある．無い場合は Homebrew などで入れる（`brew install jq`）．
-- Claude Code．Pro や Max などの契約でログインしていて，ステータスラインに `rate_limits` が渡されること（API キーでの利用では渡されない場合がある）．開発時は 2.1.346 で確認した．
-- Codex CLI（任意．Codex の利用枠を表示する場合）．開発時は 0.177.3 で確認した．
-- Claude Code を使わず Codex CLI だけを使う場合も動く．Claude Code の値が一度も取れていなければ，メニューバーには Codex の区画（`Cx 2` など）だけが出て，パネルにも Codex の節だけが出る．後で Claude Code を使って値が取れると，5h と週の区画が左に加わる．このとき，記録用の断片（導入手順3）は無くてよい．
+- Claude Code と Codex CLI のどちらか一方，または両方．使うものについて，次の条件を満たすこと．
+  - Claude Code（その利用枠を表示する場合）: Pro や Max などの契約でログインしていて，ステータスラインに `rate_limits` が渡されること（API キーでの利用では渡されない場合がある）．開発時は 2.1.346 で確認した．
+  - Codex CLI（その利用枠を表示する場合）: 開発時は 0.177.3 で確認した．
+- jq（記録用の断片が使う．Claude Code を使う場合だけ要る）．macOS 27 では `/usr/bin/jq` にある．無い場合は Homebrew などで入れる（`brew install jq`）．
+- Codex CLI だけを使う場合: Claude Code の値が一度も取れていなければ，メニューバーには Codex の区画（`Cx 2` など）だけが出て，パネルにも Codex の節だけが出る．後で Claude Code を使って値が取れると，5h と週の区画が左に加わる．
+- Codex だけを使う場合は，記録用の断片（導入手順3）は無くてよい．Claude Code も使うなら断片を入れる（無いと，対話的なセッションの値がすぐ反映されない）．
 - アプリは，claude コマンドと codex コマンドを決まった場所でしか探さない．claude は `~/.local/bin/claude`，`/opt/homebrew/bin/claude`，`/usr/local/bin/claude`，codex は `/opt/homebrew/bin/codex`，`/usr/local/bin/codex`，`~/.local/bin/codex` の順に探す．Finder やログイン時に起動したアプリには，シェルの PATH が渡らないためである．
   - nvm，Volta，npm の独自の置き場所など，これ以外の場所に入れた場合は，claude が見つからないと問い合わせ（下の「しくみ」）が行われず，codex が見つからないと Codex の区画が出ない．どちらも黙って起きるので，表示が足りないときは場所を確かめる．
   - 対処: `~/.local/bin` にシンボリックリンクを張る．例: `mkdir -p ~/.local/bin && ln -s "$(command -v codex)" ~/.local/bin/codex`（claude も同じ）．codex は node で動くスクリプトで，アプリは子プロセスの PATH に，codex のあるディレクトリ（リンクのある場所），`/opt/homebrew/bin`，`/usr/local/bin`，`/usr/bin`，`/bin` を足して起動する．node がそのどこにも無い場合は，node も同じ `~/.local/bin` にリンクする．
@@ -56,7 +58,7 @@ sh scripts/build-app.sh
 
 ### 2. アプリを置いて起動する
 
-最後に Claude Code を使ってから5時間たっていなければ（`~/.claude/projects` のセッション記録の更新時刻で判断する），起動直後に claude コマンドによる問い合わせ（`claude -p`．下の「問い合わせ」）が1回走り，数秒で値が出る．5時間以上使っていなければ問い合わせず，「--」のまま，次に Claude Code を使ったときに値が出る．アプリが今の5時間枠のリセット時刻を知らないとき（初めての起動や，しばらく終了していた後など）は，最後の利用が5時間以内でも，その利用を含む5時間枠がすでに終わっていれば，問い合わせによって新しい5時間枠が始まりうる（「既知の制約」）．避けたい場合は，先に手順3（ステータスラインの設定）を済ませ，Claude Code の対話的なセッションで1回やり取りしてから，5分以内に次のコマンドで起動する（ステータスライン由来の記録が5分以内に更新されていれば，問い合わせない）．
+最後に Claude Code を使ってから5時間たっていなければ（`~/.claude/projects` のセッション記録の更新時刻で判断する），起動直後に claude コマンドによる問い合わせ（`claude -p`．下の「問い合わせ」）が1回走り，数秒で値が出る．5時間以上使っていなければ問い合わせず，「--」のまま，次に Claude Code を使ったときに値が出る（Claude Code の値が無く Codex の値が取れているときは，「--」の区画を出さず Codex の区画だけを出す．下の「表示」）．アプリが今の5時間枠のリセット時刻を知らないとき（初めての起動や，しばらく終了していた後など）は，最後の利用が5時間以内でも，その利用を含む5時間枠がすでに終わっていれば，問い合わせによって新しい5時間枠が始まりうる（「既知の制約」）．避けたい場合は，先に手順3（ステータスラインの設定）を済ませ，Claude Code の対話的なセッションで1回やり取りしてから，5分以内に次のコマンドで起動する（ステータスライン由来の記録が5分以内に更新されていれば，問い合わせない）．
 
 ```sh
 mkdir -p ~/Applications

@@ -92,9 +92,10 @@ enum GaugeImage {
 
     /// 画像を作る．
     /// - Parameters:
-    ///   - groups: 区画のまとまり（Claude Code の区画，Codex の区画）．空のまとまりは詰める
+    ///   - content: 出す区画のまとまり（Claude Code の区画，Codex の区画．空のまとまりは詰める）と読み上げの文字列
     ///   - dark: メニューバーが暗い外観か（文字が白になる外観か）
-    static func make(groups: [[MenuBarSegment]], dark: Bool) -> NSImage {
+    static func make(_ content: Display.MenuBarContent, dark: Bool) -> NSImage {
+        let groups = content.groups
         let items = layout(groups: groups)
         let total = totalWidth(groups: groups)
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -114,7 +115,7 @@ enum GaugeImage {
         }
         // 色をそのまま出す（テンプレート画像にすると単色になる）
         image.isTemplate = false
-        image.accessibilityDescription = Display.menuBarAccessibilityText(groups)
+        image.accessibilityDescription = content.accessibilityText
         return image
     }
 

@@ -132,4 +132,92 @@ import Testing
         #expect(text(fableOnly, codexOne) == "Fa 12 Cx 2")
         #expect(text(UsageState(), codexOne) == "Cx 2")
     }
+
+    @Test func latest_jsonにupdated_atだけがあり枠が無ければ値なし() throws {
+        let latest = try #require(Snapshot.parse(Data(#"{"updated_at": 1797150000, "rate_limits": {}}"#.utf8)))
+        // 起動時に読み戻した場合
+        let started = UsageState.startup(latest: latest, probe: nil)
+        #expect(started.updatedAt != nil)
+        #expect(!Display.hasClaudeCodeValue(started))
+        #expect(text(started, codexOne) == "Cx 2")
+        #expect(text(started, nil) == "5h -- 週 --")
+        // 起動後に取り込んだ場合
+        var applied = UsageState()
+        applied.apply(latest)
+        #expect(applied.lastUpdatedAt != nil)
+        #expect(!Display.hasClaudeCodeValue(applied))
+        #expect(text(applied, codexOne) == "Cx 2")
+        // 問い合わせが成功しても枠が無ければ値なし
+        var probed = UsageState()
+        probed.applyProbe(Snapshot(), at: now)
+        #expect(probed.probedAt != nil)
+        #expect(!Display.hasClaudeCodeValue(probed))
+        #expect(text(probed, codexOne) == "Cx 2")
+    }
+}
+
+/// App が使う Core の関数（メニューバーに出すもの，パネルの節の出し分け）．App は結果をそのまま使う．
+@Suite struct AppFacingDisplayTests {
+    let base = CodexOnlyDisplayTests()
+    var now: Double { base.now }
+
+    func content(_ state: UsageState, _ codex: CodexState?) -> Display.MenuBarContent {
+        Display.menuBarContent(state, codex: codex, now: now)
+    }
+
+    func sections(_ state: UsageState, _ codex: CodexState?) -> Display.PanelSections {
+        Display.panelSections(state, codex: codex, now: now)
+    }
+
+    @Test func メニューバーの区画と読み上げの文字列() {
+        let cases: [(UsageState, CodexState?, [[String]], String)] = [
+            (base.claude, nil, [["5h 37", "週 66"], []], "5h 37 週 66"),
+            (base.claude, base.codexOne, [["5h 37", "週 66"], ["Cx 2"]], "5h 37 週 66 Cx 2"),
+            (base.claude, base.codexTwo, [["5h 37", "週 66"], ["C5h 12", "C週 3"]], "5h 37 週 66 C5h 12 C週 3"),
+            (UsageState(), base.codexOne, [[], ["Cx 2"]], "Cx 2"),
+            (UsageState(), base.codexTwo, [[], ["C5h 12", "C週 3"]], "C5h 12 C週 3"),
+            (UsageState(), nil, [["5h --", "週 --"], []], "5h -- 週 --"),
+        ]
+        for (state, codex, groups, text) in cases {
+            let result = content(state, codex)
+            #expect(result.groups.map { $0.map(\.text) } == groups)
+            #expect(result.accessibilityText == text)
+        }
+    }
+
+    @Test func Claude_Codeの値が無くCodexがあればパネルはCodexの節だけ() {
+        #expect(sections(UsageState(), base.codexOne)
+            == Display.PanelSections(claudeCode: false, codex: true, headings: false))
+        #expect(sections(UsageState(), base.codexTwo)
+            == Display.PanelSections(claudeCode: false, codex: true, headings: false))
+    }
+
+    @Test func 両方あればパネルは見出しと区切り線つきで両方の節() {
+        #expect(sections(base.claude, base.codexOne)
+            == Display.PanelSections(claudeCode: true, codex: true, headings: true))
+        // リセット時刻を過ぎた値も値があるとみなす
+        let reset = UsageState(fiveHour: RateWindow(usedPercentage: 90, resetsAt: now - 10))
+        #expect(sections(reset, base.codexOne)
+            == Display.PanelSections(claudeCode: true, codex: true, headings: true))
+    }
+
+    @Test func Codexが無ければパネルはClaude_Codeの節だけで見出しなし() {
+        #expect(sections(base.claude, nil) == Display.PanelSections(claudeCode: true, codex: false, headings: false))
+        #expect(sections(UsageState(), nil) == Display.PanelSections(claudeCode: true, codex: false, headings: false))
+    }
+
+    @Test func Codexを取得できても枠が無ければ両方の節を出す() {
+        // メニューバーは 5h -- 週 -- なので，パネルも Claude Code の節を出し，Codex の節には見出しを付ける
+        let empty = CodexState(windows: [], fetchedAt: now)
+        #expect(content(UsageState(), empty).accessibilityText == "5h -- 週 --")
+        #expect(sections(UsageState(), empty) == Display.PanelSections(claudeCode: true, codex: true, headings: true))
+    }
+
+    @Test func 後からClaude_Codeの値が取れるとパネルにも節と見出しが加わる() {
+        var state = UsageState()
+        #expect(sections(state, base.codexOne).claudeCode == false)
+        state.apply(Snapshot(updatedAt: now, fiveHour: RateWindow(usedPercentage: 5, resetsAt: now + 3600)))
+        #expect(sections(state, base.codexOne) == Display.PanelSections(claudeCode: true, codex: true, headings: true))
+        #expect(content(state, base.codexOne).accessibilityText == "5h 5 週 -- Cx 2")
+    }
 }
