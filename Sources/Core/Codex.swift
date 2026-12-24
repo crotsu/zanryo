@@ -99,7 +99,7 @@ public struct CodexNotice: Equatable, Sendable {
     public var body: String
 }
 
-/// Codex の利用枠の取得．`codex app-server` を起動して利用枠を読む．
+/// Codex の利用枠の取得（仕様書 6.6）．`codex app-server` を起動して利用枠を読む．
 /// UI に依存しない部分（コマンドの実行，応答の読み取り，契機の判定，コマンドの場所の探索，表示と通知の判定）を置く．
 /// このコード自身は通信せず，認証情報も読まない（起動した codex コマンドが行う）．
 public enum Codex {
@@ -247,7 +247,7 @@ public enum Codex {
     private static func response(line: Data) -> [String: Any]? {
         guard let root = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
               root["method"] == nil,
-              let id = number(root["id"]), id == Double(requestID)
+              let id = Snapshot.number(root["id"]), id == Double(requestID)
         else { return nil }
         return root
     }
@@ -270,9 +270,9 @@ public enum Codex {
 
     private static func window(_ value: Any?) -> CodexWindow? {
         guard let dict = value as? [String: Any],
-              let used = number(dict["usedPercent"]),
-              let minutes = number(dict["windowDurationMins"]), minutes > 0,
-              let resets = number(dict["resetsAt"])
+              let used = Snapshot.number(dict["usedPercent"]),
+              let minutes = Snapshot.number(dict["windowDurationMins"]), minutes > 0,
+              let resets = Snapshot.number(dict["resetsAt"])
         else { return nil }
         return CodexWindow(usedPercentage: used, resetsAt: resets, durationMinutes: minutes)
     }
@@ -307,14 +307,13 @@ public enum Codex {
     // MARK: コマンドの場所
 
     /// codex コマンドを探す候補．環境変数 ZANRYO_CODEX_PATH，`/opt/homebrew/bin/codex`，
-    /// `/usr/local/bin/codex`，`~/.local/bin/codex`，`~/.homebrew/bin/codex` の順．
+    /// `/usr/local/bin/codex`，`~/.local/bin/codex` の順．
     public static func candidatePaths(environment: [String: String], home: String) -> [String] {
         var paths: [String] = []
         if let custom = environment["ZANRYO_CODEX_PATH"], !custom.isEmpty { paths.append(custom) }
         paths.append("/opt/homebrew/bin/codex")
         paths.append("/usr/local/bin/codex")
         paths.append((home as NSString).appendingPathComponent(".local/bin/codex"))
-        paths.append((home as NSString).appendingPathComponent(".homebrew/bin/codex"))
         return paths
     }
 
@@ -333,7 +332,7 @@ public enum Codex {
     // MARK: セッション記録
 
     /// セッション記録の置き場所．環境変数 ZANRYO_CODEX_SESSIONS_DIR があればそれを使う（検証用）．
-    /// 走査は `Codex.latestSessionActivity(in:)` で行い，更新時刻だけを見る．
+    /// 走査は `Probe.latestSessionActivity(in:)` で行い，更新時刻だけを見る．
     public static func sessionsDirectory(environment: [String: String], home: String) -> String {
         if let custom = environment["ZANRYO_CODEX_SESSIONS_DIR"], !custom.isEmpty { return custom }
         return (home as NSString).appendingPathComponent(".codex/sessions")
@@ -342,11 +341,9 @@ public enum Codex {
     // MARK: 表示
 
     /// メニューバーに出す区画．枠が1つなら名前は "Cx"，2つ以上なら "C" に枠の短い名前を付ける（"C5h"，"C週"）．
-    /// 一度も取得できていなければ Cx -- を出す．
+    /// 一度も取得できていなければ（nil）区画は無い．
     public static func menuBarSegments(_ state: CodexState?, now: Double) -> [MenuBarSegment] {
-        guard let state, !state.windows.isEmpty else {
-            return [MenuBarSegment(label: "Cx", value: "--", used: nil)]
-        }
+        guard let state else { return [] }
         let single = state.windows.count == 1
         return state.windows.map { item in
             let used = Display.usedPercent(item.window, now: now)
@@ -358,7 +355,7 @@ public enum Codex {
 
     // MARK: 通知
 
-    /// いま出すべき通知を返す．
+    /// いま出すべき通知を返す．規則は Claude Code の枠（`LowNotice`）と同じ．
     /// - Parameter notified: 枠の種類ごとの，最後に通知した枠の `resetsAt`
     public static func pendingNotices(
         state: CodexState?, now: Double, enabled: Bool, notified: [CodexWindowKind: Double]
@@ -376,30 +373,5 @@ public enum Codex {
                 title: "Codexの\(kind.name)の使用率が\(LowNotice.threshold)%を超えました",
                 body: "使用率 \(Display.percentText(used))．リセットまで \(time)")
         }
-    }
-
-    private static func number(_ value: Any?) -> Double? {
-        // 真偽値は NSNumber として数値に変換できてしまうため除く．
-        guard let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() else { return nil }
-        let d = n.doubleValue
-        return d.isFinite ? d : nil
-    }
-
-    /// ディレクトリ以下の `*.jsonl` のうち，最も新しい更新時刻（Unix秒）を返す．無ければ nil．
-    /// 見るのは更新時刻だけで，ファイルの中身は開かない．時間がかかりうるためメインスレッドの外で呼ぶ．
-    public static func latestSessionActivity(in directory: URL) -> Double? {
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
-        guard let enumerator = FileManager.default.enumerator(
-            at: directory, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true })
-        else { return nil }
-        var latest: Double?
-        for case let url as URL in enumerator where url.pathExtension == "jsonl" {
-            guard let values = try? url.resourceValues(forKeys: Set(keys)),
-                  values.isRegularFile == true,
-                  let modified = values.contentModificationDate?.timeIntervalSince1970
-            else { continue }
-            latest = max(latest ?? modified, modified)
-        }
-        return latest
     }
 }

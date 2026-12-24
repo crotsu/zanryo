@@ -7,6 +7,8 @@ import ZanryoCore
 @MainActor
 final class LowNotifier: NSObject, UNUserNotificationCenterDelegate {
     private static let enabledKey = "notifyWhenLow"
+    private static func notifiedKey(_ kind: WindowKind) -> String { "notifiedResetsAt.\(kind.rawValue)" }
+    /// Codex の枠の通知済みの記録．Claude Code の枠とは別のキーにする
     private static func codexNotifiedKey(_ kind: CodexWindowKind) -> String { "codexNotifiedResetsAt.\(kind.key)" }
 
     private let defaults = UserDefaults.standard
@@ -40,8 +42,18 @@ final class LowNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// 出すべき通知があれば送る．許可されていない場合は何もしない．
-    func check(codex: CodexState?, now: Double) {
+    func check(state: UsageState, codex: CodexState?, now: Double) {
         guard center != nil else { return }
+        var notified: [WindowKind: Double] = [:]
+        for kind in WindowKind.allCases {
+            notified[kind] = defaults.object(forKey: Self.notifiedKey(kind)) as? Double
+        }
+        for notice in LowNotice.pending(state: state, now: now, enabled: isEnabled, notified: notified) {
+            send(
+                identifier: "low.\(notice.kind.rawValue)", title: notice.title, body: notice.body,
+                resetsAt: notice.resetsAt, notifiedKey: Self.notifiedKey(notice.kind))
+        }
+
         var codexNotified: [CodexWindowKind: Double] = [:]
         for kind in Set((codex?.windows ?? []).map(\.kind)) {
             codexNotified[kind] = defaults.object(forKey: Self.codexNotifiedKey(kind)) as? Double
