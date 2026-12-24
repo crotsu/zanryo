@@ -8,9 +8,11 @@ public struct UsageState: Equatable, Sendable {
     public var updatedAt: Double?
     /// 問い合わせ（仕様書 6.5）が最後に成功した（値を読み取れた）時刻
     public var probedAt: Double?
-    /// 起動時の値（`startup`）を作るときに考慮した `latest.json` の `updated_at`．
-    /// これ以前の記録は `apply` で取り込み直さない（起動直後の読み直しで，選んだ値を採用規則で古い値に戻さないため）
-    public var startupLatestUpdatedAt: Double?
+    /// 起動時の値（`startup`）を作るときに考慮した `latest.json` の記録．これと同じ記録（`updated_at` と各枠の値が
+    /// すべて同じ）は `apply` で取り込み直さない（起動直後や1分ごとの読み直しで，選んだ値を採用規則で古い値に戻さないため）．
+    /// 違う記録を取り込んだら消す．時刻では比べないので，未来の `updated_at`，同じ秒に書かれた別の内容，
+    /// `updated_at` の無い記録も扱える
+    public var startupLatest: Snapshot?
 
     /// 最終更新時刻．ステータスライン由来（`updatedAt`）と問い合わせ由来（`probedAt`）の新しい方．
     public var lastUpdatedAt: Double? {
@@ -44,14 +46,17 @@ public struct UsageState: Equatable, Sendable {
             sevenDay: pick(latest?.sevenDay, probe?.values.sevenDay, probe?.sevenDayObservedAt),
             updatedAt: latest?.updatedAt)
         state.probedAt = succeeded ? probe?.succeededAt : nil
-        state.startupLatestUpdatedAt = latest?.updatedAt
+        state.startupLatest = latest
         return state
     }
 
-    /// `latest.json` を1回読んだ結果を，採用規則で取り込む．起動時の値を作るときに考慮した記録
-    /// （`updated_at` が `startupLatestUpdatedAt` 以前）は取り込み直さない．
+    /// `latest.json` を1回読んだ結果を，採用規則で取り込む．起動時の値を作るときに考慮した記録と同じ記録
+    /// （`startupLatest`）は取り込み直さない．
     public mutating func apply(_ snapshot: Snapshot) {
-        if let considered = startupLatestUpdatedAt, let new = snapshot.updatedAt, new <= considered { return }
+        if let considered = startupLatest {
+            if considered == snapshot { return }
+            startupLatest = nil
+        }
         fiveHour = Self.adopt(held: fiveHour, new: snapshot.fiveHour)
         sevenDay = Self.adopt(held: sevenDay, new: snapshot.sevenDay)
         if let new = snapshot.updatedAt {
