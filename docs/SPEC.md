@@ -160,7 +160,7 @@ claude -p 'ok' --model haiku --output-format stream-json --verbose --setting-sou
 - 標準出力（1行に1つのJSON）のうち `type` が `rate_limit_event` の行から，`rate_limit_info.unifiedWindows` の `five_hour` と `seven_day` の `utilization`（0〜1）と `resetsAt` を読む．使用率 = utilization × 100．
 
 ```json
-{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1797178200,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.31,"resetsAt":1797178200,"status":"allowed"},"seven_day":{"utilization":0.3,"resetsAt":1797458400,"status":"allowed"}}}}
+{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","resetsAt":1797178200,"rateLimitType":"five_hour","unifiedWindows":{"five_hour":{"utilization":0.42,"resetsAt":1797178200,"status":"allowed"},"seven_day":{"utilization":0.18,"resetsAt":1797458400,"status":"allowed"}}}}
 ```
 
 - 得た値は，ステータスライン由来の値と同じ保持値に，6.1 の採用規則で取り込む．表示，バーの色，通知（6.4）はそのまま働く．
