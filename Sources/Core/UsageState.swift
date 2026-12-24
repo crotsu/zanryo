@@ -34,7 +34,7 @@ public struct UsageState: Equatable, Sendable {
     /// 新しい方の記録の値を使う（その記録にその枠が無ければ他方の値）．採用規則を使わないのは，
     /// アカウントの切り替えやリセット時刻の前倒しでリセット時刻が前になった新しい値を，「古い枠」として無視しないため．
     /// 起動後の取り込みは採用規則による．時刻の無い記録は最も古いものとして扱う．同じ時刻なら `latest.json` を使う．
-    /// 成功していない記録（成功時刻が無い）の値は使わない．
+    /// 成功していない記録（成功時刻が無い）の値は使わない．モデル専用の枠（6.7）は記録の値を使う．
     public static func startup(latest: Snapshot?, probe: ProbeRecord?) -> UsageState {
         let succeeded = probe?.succeededAt != nil
         let latestAt = latest?.updatedAt ?? -.infinity
@@ -48,6 +48,8 @@ public struct UsageState: Equatable, Sendable {
             sevenDay: pick(latest?.sevenDay, probe?.values.sevenDay, probe?.sevenDayObservedAt),
             updatedAt: latest?.updatedAt)
         state.probedAt = succeeded ? probe?.succeededAt : nil
+        // モデル専用の枠は問い合わせからだけ得るため，記録の値をそのまま使う
+        state.modelScopes = succeeded ? probe?.modelScopes : nil
         state.startupLatest = latest
         return state
     }
