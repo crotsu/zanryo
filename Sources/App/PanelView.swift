@@ -10,7 +10,7 @@ struct PanelView: View {
         let now = model.now
         // 節と見出しの出し分けは Core の `Display.panelSections` が決める（メニューバーで 5h と週を出さないときは，
         // Claude Code の節と見出しを出さず，Codex の節だけを出す）
-        let sections = Display.panelSections(state, codex: model.codex, now: now)
+        let sections = Display.panelSections(state, codex: model.codex, antigravity: model.antigravity, now: now)
         VStack(alignment: .leading, spacing: 12) {
             if sections.claudeCode {
                 // 両方の節を出すときだけ，どちらの値かが分かるよう見出しを付ける
@@ -34,13 +34,31 @@ struct PanelView: View {
             }
             if sections.codex, let codex = model.codex {
                 if sections.headings {
-                    Divider()
+                    // 区切り線は，上に節があるときだけ
+                    if sections.claudeCode { Divider() }
                     SectionHeading(title: "Codex")
                 }
                 ForEach(Array(codex.windows.enumerated()), id: \.offset) { _, item in
                     CodexWindowSection(item: item, now: now)
                 }
                 UpdatedLine(updatedAt: codex.fetchedAt, now: now)
+            }
+            // Antigravity の節（「Ag」にチェックが入っているときだけ）．グループごとに週の枠を出す
+            if sections.antigravity, let status = model.antigravity {
+                if sections.headings {
+                    if sections.claudeCode || sections.codex { Divider() }
+                    SectionHeading(title: "Antigravity")
+                }
+                let windows = status.state?.windows ?? []
+                ForEach(Array(windows.enumerated()), id: \.offset) { index, item in
+                    AntigravityWindowSection(title: Antigravity.groupTitle(item, index: index), item: item, now: now)
+                }
+                if let text = Antigravity.statusText(status) {
+                    Text(text).font(.caption).foregroundStyle(.secondary)
+                }
+                if let state = status.state {
+                    UpdatedLine(updatedAt: state.fetchedAt, now: now)
+                }
             }
         }
         .padding(.horizontal, 14)
@@ -77,6 +95,26 @@ private struct CodexWindowSection: View {
     private func resetText(_ unix: Double, _ timeZone: TimeZone) -> String {
         item.kind.showsDate
             ? Display.dateTimeText(unix, timeZone: timeZone) : Display.timeText(unix, timeZone: timeZone)
+    }
+}
+
+/// Antigravity の1つのグループの週の枠．リセット時刻が未定の枠もある．
+private struct AntigravityWindowSection: View {
+    let title: String
+    let item: AntigravityWindow
+    let now: Double
+
+    var body: some View {
+        let used = item.usedPercent(now: now)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title).font(.headline).lineLimit(1)
+                Spacer()
+                Text("週 使用率 \(Display.percentText(used))").monospacedDigit()
+            }
+            GaugeBar(used: used, atLimit: false)
+            Text(Antigravity.resetText(item, now: now)).font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -154,18 +192,7 @@ private struct WindowSection: View {
                 Spacer()
                 Text("使用率 \(Display.percentText(used))").monospacedDigit()
             }
-            // ProgressView はメニューの中で色が付かないことがあるため，自前で描く．
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.quaternary)
-                    // 色はメニューバーのバーと同じ（使用率50%以下は緑，75%以下は黄，それを超えると赤）
-                    if let color = atLimit ? .red : Display.gaugeColor(used: used) {
-                        Capsule().fill(Color(nsColor: GaugePalette.fill(color)))
-                            .frame(width: Display.gaugeFillWidth(used: used, width: geometry.size.width))
-                    }
-                }
-            }
-            .frame(height: 6)
+            GaugeBar(used: used, atLimit: atLimit)
             Group {
                 if let window {
                     if Display.isReset(window, now: now) {
@@ -180,5 +207,25 @@ private struct WindowSection: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         }
+    }
+}
+
+/// パネルの使用率バー．ProgressView はメニューの中で色が付かないことがあるため，自前で描く．
+private struct GaugeBar: View {
+    let used: Int?
+    let atLimit: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(.quaternary)
+                // 色はメニューバーのバーと同じ（使用率50%以下は緑，75%以下は黄，それを超えると赤）
+                if let color = atLimit ? .red : Display.gaugeColor(used: used) {
+                    Capsule().fill(Color(nsColor: GaugePalette.fill(color)))
+                        .frame(width: Display.gaugeFillWidth(used: used, width: geometry.size.width))
+                }
+            }
+        }
+        .frame(height: 6)
     }
 }

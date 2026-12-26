@@ -9,6 +9,10 @@ final class Model: ObservableObject {
     @Published var state = UsageState()
     /// Codex の利用枠．一度も取得できていない間は nil（区画も節も出さない）
     @Published var codex: CodexState?
+    /// Antigravity の取得の状態．「Ag」のチェックが外れている間（と ZANRYO_DISABLE_ANTIGRAVITY=1 のとき）は nil（節も区画も出さない）
+    @Published var antigravity: AntigravityStatus?
+    /// メニューバーに出す項目の選び（パネルの「メニューバーに表示」のチェックリスト）
+    @Published var selection = MenuBarSelection.all
     @Published var now = Date().timeIntervalSince1970
 }
 
@@ -19,6 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var panelHost: NSHostingView<PanelView>!
     private var loginItem: NSMenuItem!
     private var notifyItem: NSMenuItem!
+    /// 「メニューバーに表示」のチェックリストの項目（MenuBarItem の並び）
+    private var selectionItems: [MenuBarItem: NSMenuItem] = [:]
     private let notifier = LowNotifier()
     private var watcher: DispatchSourceFileSystemObject?
     private var timer: Timer?
@@ -49,6 +55,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         fileURLWithPath: Codex.sessionsDirectory(
             environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory()),
         isDirectory: true)
+
+    // Antigravity の週の利用枠の取得（仕様書 6.8）
+    /// 取得の最中か（同時に2つの agy を動かさない）
+    private var antigravityFetching = false
+    /// 前回の取得を始めた時刻（成功・失敗を問わない）．チェックを入れ直したら消して，すぐ取る
+    private var lastAntigravityStartedAt: Double?
+    /// agy の場所．探すのは起動時とチェックを入れたときだけ
+    private var agyPath: String?
+    /// チェックを切り替えるたびに増やす．切り替える前に始めた取得の結果は使わない
+    private var antigravityGeneration = 0
+    /// 環境変数 ZANRYO_DISABLE_ANTIGRAVITY=1 で Antigravity の取得と表示を止められる（検証用）．
+    private let antigravityDisabled = Antigravity.isDisabled(environment: ProcessInfo.processInfo.environment)
+
+    /// チェックリストを保存する場所．環境変数 ZANRYO_DEFAULTS_SUITE で切り替えられる（検証用．導入済みのアプリの設定に書かないため）
+    private let settings: UserDefaults = {
+        if let suite = ProcessInfo.processInfo.environment["ZANRYO_DEFAULTS_SUITE"], !suite.isEmpty,
+           let defaults = UserDefaults(suiteName: suite) {
+            return defaults
+        }
+        return .standard
+    }()
 
     /// latest.json を置くディレクトリ．環境変数 ZANRYO_DATA_DIR で切り替えられる（検証用）．
     private let dataDirectory: URL = {
@@ -82,13 +109,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         notifyItem = NSMenuItem(title: "使用率が高いときに通知", action: #selector(toggleNotify), keyEquivalent: "")
         notifyItem.target = self
         menu.addItem(notifyItem)
+        // メニューバーに出す項目のチェックリスト．押すとすぐ反映し，UserDefaults に保存する
+        let selectionMenu = NSMenu()
+        for item in MenuBarItem.allCases {
+            let menuItem = NSMenuItem(title: item.title, action: #selector(toggleMenuBarItem(_:)), keyEquivalent: "")
+            menuItem.target = self
+            menuItem.representedObject = item.rawValue
+            selectionMenu.addItem(menuItem)
+            selectionItems[item] = menuItem
+        }
+        let selectionItem = NSMenuItem(title: "メニューバーに表示", action: nil, keyEquivalent: "")
+        selectionItem.submenu = selectionMenu
+        menu.addItem(selectionItem)
         menu.addItem(NSMenuItem(title: "終了", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         statusItem.menu = menu
 
+        model.selection = MenuBarSelection.load(from: settings)
+        updateSelectionItems()
         restoreState()
+        if antigravityEnabled { startAntigravity() }
         refresh()
         probeIfNeeded()
         fetchCodexIfNeeded()
+        fetchAntigravityIfNeeded()
         requestNotificationAuthorization()
         startWatching()
         // 1分ごとに再描画し，問い合わせが要るかを判定する．メニューを開いている間も動くよう common モードに登録する．
@@ -97,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.refresh()
                 self?.probeIfNeeded()
                 self?.fetchCodexIfNeeded()
+                self?.fetchAntigravityIfNeeded()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -113,7 +157,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.now = Date().timeIntervalSince1970
         updateMenuBar()
         panelHost.frame.size = panelHost.fittingSize
-        notifier.check(state: model.state, codex: model.codex, now: model.now)
+        notifier.check(
+            state: model.state, codex: model.codex, antigravity: model.antigravity?.state, now: model.now)
     }
 
     // MARK: 問い合わせ
@@ -208,6 +253,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // MARK: Antigravity
+
+    /// 「Ag」にチェックが入っていて，取得を止めていないか．外れている間は agy を一度も動かさない
+    private var antigravityEnabled: Bool { !antigravityDisabled && model.selection.contains(.antigravity) }
+
+    /// 取得を始める（起動時とチェックを入れたとき）．agy を探し直し，次の判定ですぐ取るようにする．
+    private func startAntigravity() {
+        agyPath = Antigravity.agyPath(
+            environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory(),
+            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
+        model.antigravity = AntigravityStatus(executableMissing: agyPath == nil)
+        lastAntigravityStartedAt = nil
+    }
+
+    /// 取得をやめる（チェックを外したとき）．値を捨て，節と区画を出さない．
+    private func stopAntigravity() {
+        model.antigravity = nil
+        agyPath = nil
+        lastAntigravityStartedAt = nil
+    }
+
+    /// 契機（仕様書 6.8．起動時とチェックを入れたときに1回，その後は5分ごと）を満たしていれば，agy で週の使用率を取る．
+    /// 実行はメインスレッドの外で行い，30秒で打ち切る．記録は `--log-file` でデータの置き場所の1つのファイルに書かせる．
+    private func fetchAntigravityIfNeeded() {
+        guard antigravityEnabled, !antigravityFetching, let executable = agyPath,
+              Antigravity.isDue(now: Date().timeIntervalSince1970, lastStartedAt: lastAntigravityStartedAt)
+        else { return }
+        antigravityFetching = true
+        lastAntigravityStartedAt = Date().timeIntervalSince1970
+        let generation = antigravityGeneration
+        try? FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        let logFile = dataDirectory.appendingPathComponent(Antigravity.logFileName).path
+        Task {
+            let result = await Self.background { Antigravity.fetch(executable: executable, logFile: logFile) }
+            antigravityFetching = false
+            // 取得の間にチェックを切り替えていたら，結果を使わない（入れ直していれば，すぐ取り直す）
+            if generation == antigravityGeneration, antigravityEnabled {
+                model.antigravity?.apply(result, at: Date().timeIntervalSince1970)
+                refresh()
+            }
+            fetchAntigravityIfNeeded()
+        }
+    }
+
     /// 時間のかかる処理をメインスレッドの外で実行する．
     private nonisolated static func background<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { continuation in
@@ -227,10 +316,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Claude Code の区画の右に，Codex の区画（取得できているときだけ）を並べる．
         // Claude Code の値が無く Codex の区画があるときは，5h と週を出さない
         // （区画と読み上げの文字列は Core の `Display.menuBarContent` が決める）
-        let content = Display.menuBarContent(model.state, codex: model.codex, now: model.now)
+        // 並びは 5h，週，Fa，Cx，Ag．チェックの外れている項目は出さない．出す区画が無ければ目印を出す
+        let content = Display.menuBarContent(
+            model.state, codex: model.codex, antigravity: model.antigravity?.state,
+            selection: model.selection, now: model.now)
         let dark = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         button.image = GaugeImage.make(content, dark: dark)
         button.setAccessibilityLabel(content.accessibilityText)
+        // 検証用: 環境変数 ZANRYO_MENUBAR_TEXT_FILE があれば，読み上げの文字列をそのファイルに書く（毎回上書き）．
+        // 項目がメニューバーの見えない側に入ったときにも，出している区画を確かめられるようにする
+        if let path = ProcessInfo.processInfo.environment["ZANRYO_MENUBAR_TEXT_FILE"], !path.isEmpty {
+            try? (content.accessibilityText + "\n").write(toFile: path, atomically: true, encoding: .utf8)
+        }
     }
 
     /// ディレクトリを監視する．latest.json は mv で置き換えられるため，ファイルではなくディレクトリを見る．
@@ -253,6 +350,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh()
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
         notifyItem.state = notifier.isEnabled ? .on : .off
+    }
+
+    /// チェックリストのチェックを付け直す．
+    private func updateSelectionItems() {
+        for (item, menuItem) in selectionItems {
+            menuItem.state = model.selection.contains(item) ? .on : .off
+        }
+    }
+
+    @objc private func toggleMenuBarItem(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let item = MenuBarItem(rawValue: raw) else { return }
+        model.selection.toggle(item)
+        model.selection.save(to: settings)
+        updateSelectionItems()
+        if item == .antigravity {
+            antigravityGeneration += 1
+            if antigravityEnabled {
+                startAntigravity()
+            } else {
+                stopAntigravity()
+            }
+        }
+        refresh()
+        if item == .antigravity { fetchAntigravityIfNeeded() }
     }
 
     @objc private func toggleNotify() {

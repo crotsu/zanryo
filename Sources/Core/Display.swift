@@ -112,38 +112,72 @@ public enum Display {
         state.fiveHour != nil || state.sevenDay != nil
     }
 
-    /// メニューバーに 5h と週の区画を出すか．Claude Code の値が無く，Codex の区画が1つ以上あるときだけ出さない
-    /// （Codex だけを使う人に意味のない `5h -- 週 --` を見せないため）．どちらも無いときは，項目が空にならないよう出す．
+    /// メニューバーに 5h と週の区画を出すか．Claude Code の値が無く，Codex か Antigravity の区画が1つ以上あるときだけ出さない
+    /// （Codex や Antigravity だけを使う人に意味のない `5h -- 週 --` を見せないため）．どれも無いときは，項目が空にならないよう出す．
+    /// 判定は取れた値だけで決め，チェックリストの選びは見ない（「Ag」を外している間は Antigravity の値を持たないので，数えない）．
     /// パネルで Claude Code の節を出すかも，これに合わせる．
-    public static func showsClaudeCodeWindows(_ state: UsageState, codex: CodexState?, now: Double) -> Bool {
-        hasClaudeCodeValue(state) || Codex.menuBarSegments(codex, now: now).isEmpty
+    public static func showsClaudeCodeWindows(
+        _ state: UsageState, codex: CodexState?, antigravity: AntigravityState? = nil, now: Double
+    ) -> Bool {
+        hasClaudeCodeValue(state)
+            || (Codex.menuBarSegments(codex, now: now).isEmpty && Antigravity.menuBarSegments(antigravity, now: now).isEmpty)
     }
 
-    /// メニューバーに出す区画のまとまり（Claude Code の区画，Codex の区画の順）．空のまとまりは描くときに詰める．
+    /// メニューバーに出す区画のまとまり（Claude Code の区画，Codex の区画，Antigravity の区画の順）．空のまとまりは描くときに詰める．
+    /// Antigravity のまとまりは，区画があるときだけ足す．
     /// 5h と週を出さないときも，Fable の区画は今の規則（値が取れたときだけ）で Claude Code のまとまりに残す．
-    public static func menuBarGroups(_ state: UsageState, codex: CodexState?, now: Double) -> [[MenuBarSegment]] {
-        let claude = showsClaudeCodeWindows(state, codex: codex, now: now)
-            ? menuBarSegments(state, now: now)
-            : ModelScope.menuBarSegments(state.modelScopes, now: now)
-        return [claude, Codex.menuBarSegments(codex, now: now)]
+    /// チェックの外れている項目の区画は出さない（「Cx」を外すと，Codex の区画をすべて出さない）．
+    /// チェックが入っていても，今の規則で出さない区画（値の無い Fa，Cx，Ag など）は出さない．
+    public static func menuBarGroups(
+        _ state: UsageState, codex: CodexState?, antigravity: AntigravityState? = nil,
+        selection: MenuBarSelection = .all, now: Double
+    ) -> [[MenuBarSegment]] {
+        var claude: [MenuBarSegment] = []
+        if showsClaudeCodeWindows(state, codex: codex, antigravity: antigravity, now: now) {
+            for (item, label, window) in [(MenuBarItem.fiveHour, "5h", state.fiveHour), (.week, "週", state.sevenDay)]
+            where selection.contains(item) {
+                let used = usedPercent(window, now: now)
+                claude.append(MenuBarSegment(label: label, value: menuBarValueText(used), used: used))
+            }
+        }
+        if selection.contains(.fable) {
+            claude += ModelScope.menuBarSegments(state.modelScopes, now: now)
+        }
+        var groups = [claude, selection.contains(.codex) ? Codex.menuBarSegments(codex, now: now) : []]
+        // Antigravity のまとまりは区画があるときだけ足す（無いときは今までと同じ2つのまとまりのまま）
+        let agy = selection.contains(.antigravity) ? Antigravity.menuBarSegments(antigravity, now: now) : []
+        if !agy.isEmpty { groups.append(agy) }
+        return groups
     }
 
     /// 読み上げの文字列．メニューバーに出す区画を左から並べる（例: "5h 37 週 66 Cx 2"）．
+    /// 区画が1つも無い（目印を出す）ときは `markerAccessibilityText`．
     public static func menuBarAccessibilityText(_ groups: [[MenuBarSegment]]) -> String {
-        groups.joined().map(\.text).joined(separator: " ")
+        let segments = groups.joined()
+        return segments.isEmpty ? markerAccessibilityText : segments.map(\.text).joined(separator: " ")
     }
+
+    /// 出す区画が1つも無いとき（チェックをすべて外したときなど）の目印の読み上げ
+    public static let markerAccessibilityText = "zanryo 表示する項目なし"
+    /// 目印の大きさ（幅と高さ．区画の高さと同じ）
+    public static let markerSize: Double = 16
 
     /// メニューバーに出すもの一式．App はこれをそのまま描き，読み上げに使う．
     public struct MenuBarContent: Equatable, Sendable {
-        /// 区画のまとまり（Claude Code の区画，Codex の区画の順）．空のまとまりは描くときに詰める
+        /// 区画のまとまり（Claude Code の区画，Codex の区画，Antigravity の区画の順）．空のまとまりは描くときに詰める
         public var groups: [[MenuBarSegment]]
         /// 読み上げの文字列（出す区画を左から並べたもの）
         public var accessibilityText: String
+        /// 出す区画が1つも無く，代わりに目印を出すか（項目が消えたり押せなくなったりしないようにする）
+        public var showsMarker: Bool { groups.allSatisfy(\.isEmpty) }
     }
 
     /// メニューバーに出すもの（区画のまとまりと読み上げの文字列）．
-    public static func menuBarContent(_ state: UsageState, codex: CodexState?, now: Double) -> MenuBarContent {
-        let groups = menuBarGroups(state, codex: codex, now: now)
+    public static func menuBarContent(
+        _ state: UsageState, codex: CodexState?, antigravity: AntigravityState? = nil,
+        selection: MenuBarSelection = .all, now: Double
+    ) -> MenuBarContent {
+        let groups = menuBarGroups(state, codex: codex, antigravity: antigravity, selection: selection, now: now)
         return MenuBarContent(groups: groups, accessibilityText: menuBarAccessibilityText(groups))
     }
 
@@ -153,16 +187,30 @@ public enum Display {
         public var claudeCode: Bool
         /// Codex の節を出すか（取得できているとき）
         public var codex: Bool
-        /// 「Claude Code」「Codex」の見出しと，節の間の区切り線を出すか（両方の節を出すときだけ）
+        /// 見出し（「Claude Code」「Codex」「Antigravity」）と，節の間の区切り線を出すか（2つ以上の節を出すときだけ）
         public var headings: Bool
+        /// Antigravity の節を出すか（「Ag」にチェックが入っているとき．取れていない，見つからないときも出す）
+        public var antigravity: Bool = false
+
+        public init(claudeCode: Bool, codex: Bool, headings: Bool, antigravity: Bool = false) {
+            self.claudeCode = claudeCode
+            self.codex = codex
+            self.headings = headings
+            self.antigravity = antigravity
+        }
     }
 
-    /// パネルの節の出し分け．メニューバーで 5h と週を出さないとき（Claude Code の値が無く，Codex の区画があるとき）は，
-    /// Claude Code の節と見出し，区切り線を出さず，Codex の節だけを出す．Codex の節が無いときは見出しを付けない．
-    public static func panelSections(_ state: UsageState, codex: CodexState?, now: Double) -> PanelSections {
-        let claudeCode = showsClaudeCodeWindows(state, codex: codex, now: now)
+    /// パネルの節の出し分け．メニューバーで 5h と週を出さないとき（Claude Code の値が無く，Codex か Antigravity の区画があるとき）は，
+    /// Claude Code の節を出さない．Antigravity の節は「Ag」にチェックが入っているとき（`antigravity` が nil でないとき）だけ出す．
+    /// 節が1つだけなら見出しを付けない．チェックリストのほかの項目は，パネルの節を変えない．
+    public static func panelSections(
+        _ state: UsageState, codex: CodexState?, antigravity: AntigravityStatus? = nil, now: Double
+    ) -> PanelSections {
+        let claudeCode = showsClaudeCodeWindows(state, codex: codex, antigravity: antigravity?.state, now: now)
         let hasCodex = codex != nil
-        return PanelSections(claudeCode: claudeCode, codex: hasCodex, headings: claudeCode && hasCodex)
+        let hasAntigravity = antigravity != nil
+        let count = [claudeCode, hasCodex, hasAntigravity].filter { $0 }.count
+        return PanelSections(claudeCode: claudeCode, codex: hasCodex, headings: count >= 2, antigravity: hasAntigravity)
     }
 
     /// メニューバーに並べた1区画の位置（左端）と幅．
