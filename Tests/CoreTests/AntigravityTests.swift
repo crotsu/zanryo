@@ -157,6 +157,18 @@ enum AgySample {
         #expect(Antigravity.menuBarSegments(nil, now: now) == [])
     }
 
+    @Test func 使用率が同じ枠が並んだら先のものを選ぶ() {
+        let state = AntigravityState(
+            windows: [
+                AntigravityWindow(groupName: "A", remainingFraction: 0.5, resetsAt: nil),
+                AntigravityWindow(groupName: "B", remainingFraction: 0.3, resetsAt: nil),
+                AntigravityWindow(groupName: "C", remainingFraction: 0.3, resetsAt: nil),
+                AntigravityWindow(groupName: "D", remainingFraction: 0.301, resetsAt: nil),  // 丸めると同じ70
+            ],
+            fetchedAt: now)
+        #expect(Antigravity.highest(state, now: now)?.groupName == "B")
+    }
+
     @Test func 色はほかの区画と同じ規則() {
         for (remaining, color) in [(0.5, GaugeColor.green), (0.49, .yellow), (0.25, .yellow), (0.24, .red)] {
             let state = AntigravityState(
@@ -228,8 +240,12 @@ enum AgySample {
 
     @Test func 契機は起動時と5分ごと() {
         #expect(Antigravity.isDue(now: now, lastStartedAt: nil))
-        #expect(!Antigravity.isDue(now: now + 299, lastStartedAt: now))
+        #expect(!Antigravity.isDue(now: now + 294, lastStartedAt: now))
+        // 1分ごとの刻みが少し早く進んでも，5分の期限を1回分逃さない（5秒の余裕）
+        #expect(Antigravity.isDue(now: now + 299.99, lastStartedAt: now))
+        #expect(Antigravity.isDue(now: now + 295, lastStartedAt: now))
         #expect(Antigravity.isDue(now: now + 300, lastStartedAt: now))
+        #expect(Antigravity.dueTolerance == 5)
         #expect(Antigravity.minimumInterval == 300)
         #expect(Antigravity.timeout == 30)
     }
@@ -264,6 +280,70 @@ enum AgySample {
         #expect(Antigravity.pendingNotices(state: s, now: now, enabled: true, notified: ["A": now - 600_000]).count == 1)
         #expect(Antigravity.pendingNotices(state: s, now: now, enabled: false, notified: [:]).isEmpty)
         #expect(Antigravity.pendingNotices(state: nil, now: now, enabled: true, notified: [:]).isEmpty)
+    }
+
+    @Test func 名前の無いグループが2つあっても危ない枠を見落とさない() {
+        let s = state([
+            AntigravityWindow(groupName: nil, remainingFraction: 0.9, resetsAt: now + 86400),
+            AntigravityWindow(groupName: nil, remainingFraction: 0.05, resetsAt: now + 86400),
+        ])
+        #expect(Antigravity.menuBarSegments(s, now: now).first?.value == "95")
+        let notices = Antigravity.pendingNotices(state: s, now: now, enabled: true, notified: [:])
+        #expect(notices.map(\.key) == ["#2"])
+        #expect(notices.first?.title == "Antigravityの週枠の使用率が80%を超えました")
+        // 1つ目がリセット時刻なしでも同じ
+        let noReset = state([
+            AntigravityWindow(groupName: nil, remainingFraction: 0, resetsAt: nil),
+            AntigravityWindow(groupName: nil, remainingFraction: 0.05, resetsAt: now + 86400),
+        ])
+        #expect(Antigravity.pendingNotices(state: noReset, now: now, enabled: true, notified: [:]).map(\.key) == ["#2"])
+        // 空の名前も名前が無いのと同じ
+        let empty = state([
+            AntigravityWindow(groupName: "", remainingFraction: 0.9, resetsAt: now + 86400),
+            AntigravityWindow(groupName: "", remainingFraction: 0.1, resetsAt: now + 86400),
+        ])
+        #expect(Antigravity.pendingNotices(state: empty, now: now, enabled: true, notified: [:]).map(\.key) == ["#2"])
+    }
+
+    @Test func 同じ名前のグループが2つでも危ない枠を見落とさない() {
+        let s = state([
+            AntigravityWindow(groupName: "G", remainingFraction: 0.9, resetsAt: now + 86400),
+            AntigravityWindow(groupName: "G", remainingFraction: 0.05, resetsAt: now + 86400),
+            AntigravityWindow(groupName: "H", remainingFraction: 0.1, resetsAt: now + 86400),
+        ])
+        #expect(Antigravity.noticeKeys(s) == ["G#1", "G#2", "H"])
+        let notices = Antigravity.pendingNotices(state: s, now: now, enabled: true, notified: [:])
+        #expect(notices.map(\.key) == ["G#2", "H"])
+        #expect(notices.first?.title == "Antigravityの週枠（G）の使用率が80%を超えました")
+        // 通知済みの記録はキーごとに別（G#2 を通知済みでも H は出す．G#1 の記録は G#2 に効かない）
+        let after = Antigravity.pendingNotices(
+            state: s, now: now, enabled: true, notified: ["G#1": now + 86400, "G#2": now + 86400])
+        #expect(after.map(\.key) == ["H"])
+    }
+
+    @Test func 一つのグループに週の枠が2つでも危ない枠を見落とさない() throws {
+        // 1つのグループの buckets に weekly が2つある出力
+        let data = AgySample.output(groups: [
+            AgySample.group("G", [
+                AgySample.bucket("weekly", "0.9", reset: "2027-01-02T03:04:05Z"),
+                AgySample.bucket("weekly", "0.05", reset: "2027-01-03T03:04:05Z"),
+            ]),
+        ])
+        let s = state(try #require(Antigravity.parse(data)))
+        #expect(Antigravity.noticeKeys(s) == ["G#1", "G#2"])
+        let notices = Antigravity.pendingNotices(state: s, now: now, enabled: true, notified: [:])
+        #expect(notices.map(\.key) == ["G#2"])
+        #expect(notices.first?.resetsAt == 1_798_945_445)
+    }
+
+    @Test func キーは名前が1つの枠だけにあれば名前そのもの() {
+        let s = state([
+            AntigravityWindow(groupName: "A", remainingFraction: 0.5, resetsAt: nil),
+            AntigravityWindow(groupName: nil, remainingFraction: 0.5, resetsAt: nil),
+            AntigravityWindow(groupName: "B", remainingFraction: 0.5, resetsAt: nil),
+        ])
+        #expect(Antigravity.noticeKeys(s) == ["A", "#2", "B"])
+        #expect(Antigravity.noticeKeys(nil) == [])
     }
 
     @Test func リセット時刻が未定_過ぎた枠では通知しない() {
@@ -361,6 +441,101 @@ enum AgySample {
         #expect(!alive)
     }
 
+    @Test func 本体がSIGTERMで終わっても子は残さない() throws {
+        let dir = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pidFile = dir.appendingPathComponent("child.pid").path
+        let marker = dir.appendingPathComponent("term").path
+        // 子は TERM を無視して残る．本体は TERM を受けたら印を書いて終わる
+        let agy = try script(dir, """
+            (trap '' TERM; exec sleep 60) &
+            echo $! > '\(pidFile)'
+            trap 'echo term > "\(marker)"; exit 0' TERM
+            while true; do sleep 1; done
+            """)
+        let started = Date()
+        #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 1) == .failure(.timedOut))
+        // 本体は SIGTERM で終わった（2秒後の SIGKILL を待たない）
+        #expect(FileManager.default.fileExists(atPath: marker))
+        #expect(Date().timeIntervalSince(started) < 2.9)
+        let pid = try #require(pid_t(try String(contentsOfFile: pidFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(waitGone(pid))
+    }
+
+    /// プロセスが無くなるまで少し待つ．無くなれば true．
+    func waitGone(_ pid: pid_t) -> Bool {
+        for _ in 0..<50 {
+            if kill(pid, 0) != 0 { return true }
+            usleep(100_000)
+        }
+        return false
+    }
+
+    @Test func 止めると待たずにグループごと終わり一時ファイルも消える() throws {
+        let dir = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pidFile = dir.appendingPathComponent("child.pid").path
+        let agy = try script(dir, """
+            trap '' TERM
+            sleep 60 &
+            echo $! > '\(pidFile)'
+            echo partial
+            while true; do sleep 1; done
+            """)
+        let process = AntigravityProcess()
+        let outputs = { () -> [String] in
+            ((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+                .filter { $0.hasPrefix("zanryo-agy-") }
+        }
+        let before = Set(outputs())
+        let done = DispatchSemaphore(value: 0)
+        let result = ResultBox()
+        Thread {
+            result.value = Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 30, process: process)
+            done.signal()
+        }.start()
+        // 子が起きるまで待つ
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: pidFile) { usleep(100_000) }
+        let pid = try #require(pid_t(try String(contentsOfFile: pidFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(Set(outputs()).subtracting(before).count == 1)  // 一時的な出力ファイルがある
+        let started = Date()
+        process.cancel()
+        #expect(Set(outputs()).subtracting(before).isEmpty)  // 止めたらすぐ消える
+        #expect(done.wait(timeout: .now() + 5) == .success)
+        #expect(Date().timeIntervalSince(started) < 1.5)  // 30秒も2秒も待たない
+        #expect(result.value == .failure(.cancelled))
+        #expect(waitGone(pid))
+        // 止めた持ち手では，もう起動しない
+        #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null", process: process) == .failure(.cancelled))
+        process.cancel()  // 何度呼んでもよい
+    }
+
+    final class ResultBox: @unchecked Sendable {
+        var value: Result<[AntigravityWindow], AntigravityFailure>?
+    }
+
+    @Test func 標準入力は空でPATHを補う() throws {
+        let dir = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let info = dir.appendingPathComponent("info").path
+        let output = dir.appendingPathComponent("output.json")
+        try AgySample.normal.write(to: output)
+        // 標準入力が /dev/null と同じ装置か，PATH は何かを書き，標準入力を読み切ってから応答する
+        let agy = try script(dir, """
+            if [ "$(stat -L -f %r /dev/stdin)" = "$(stat -L -f %r /dev/null)" ]; then echo null; else echo other; fi > '\(info)'
+            echo "$PATH" >> '\(info)'
+            cat > /dev/null
+            cat '\(output.path)'
+            """)
+        let result = Antigravity.fetch(executable: agy, logFile: "/dev/null", environment: ["PATH": "/custom/bin"], timeout: 5)
+        #expect(try result.get().count == 2)
+        let lines = try String(contentsOfFile: info, encoding: .utf8).split(separator: "\n").map(String.init)
+        #expect(lines.first == "null")
+        #expect(lines.last == "\(dir.path):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/custom/bin")
+    }
+
     @Test func 探し方() throws {
         let dir = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -388,5 +563,91 @@ enum AgySample {
         #expect(Antigravity.agyPath(
             environment: ["PATH": "/usr/bin:/bin"], home: fakeHome.path, isExecutable: onlyFake) == local)
         #expect(Antigravity.agyPath(environment: [:], home: home, isExecutable: { _ in false }) == nil)
+    }
+}
+
+/// いつ agy を動かすかの判定．
+@Suite struct AntigravityScheduleTests {
+    /// `#expect` の中で呼べるよう，判定を参照型に包む
+    final class ScheduleBox {
+        var value = AntigravitySchedule()
+        var fetching: Bool { value.fetching }
+        @discardableResult
+        func setEnabled(_ enabled: Bool, locate: () -> String?) -> Bool { value.setEnabled(enabled, locate: locate) }
+        func begin(now: Double) -> (executable: String, generation: Int)? { value.begin(now: now) }
+        func finish(generation: Int) -> Bool { value.finish(generation: generation) }
+    }
+
+    let now: Double = 1_797_000_000
+
+    @Test func チェックが外れていれば動かさず探しもしない() {
+        let schedule = ScheduleBox()
+        #expect(schedule.begin(now: now) == nil)  // 起動前（何も設定していない）
+        var located = 0
+        schedule.setEnabled(false) { located += 1; return "/x/agy" }
+        #expect(located == 0)
+        #expect(schedule.begin(now: now) == nil)
+        #expect(schedule.begin(now: now + 3600) == nil)
+    }
+
+    @Test func チェックを入れるとすぐ1回取り_その後は5分ごと() throws {
+        let schedule = ScheduleBox()
+        #expect(schedule.setEnabled(true) { "/x/agy" })
+        let first = try #require(schedule.begin(now: now))
+        #expect(first.executable == "/x/agy")
+        #expect(schedule.finish(generation: first.generation))
+        #expect(schedule.begin(now: now + 60) == nil)
+        #expect(schedule.begin(now: now + 240) == nil)
+        // 1分ごとの刻みが少し早く進んでも，5回目の刻みで取る
+        #expect(schedule.begin(now: now + 299.99) != nil)
+    }
+
+    @Test func 取得の最中は2つ目を始めない() throws {
+        let schedule = ScheduleBox()
+        schedule.setEnabled(true) { "/x/agy" }
+        let first = try #require(schedule.begin(now: now))
+        #expect(schedule.fetching)
+        #expect(schedule.begin(now: now + 600) == nil)
+        #expect(schedule.finish(generation: first.generation))
+        #expect(!schedule.fetching)
+        #expect(schedule.begin(now: now + 600) != nil)
+    }
+
+    @Test func 見つからなければ動かさず_チェックを入れ直すと探し直す() throws {
+        let schedule = ScheduleBox()
+        var located = 0
+        var found: String?
+        #expect(!schedule.setEnabled(true) { located += 1; return found })
+        #expect(located == 1)
+        #expect(schedule.begin(now: now) == nil)
+        // 1分ごとの判定では探し直さない
+        #expect(schedule.begin(now: now + 600) == nil)
+        #expect(located == 1)
+        // 外して入れ直すと探し直し，すぐ取る
+        found = "/y/agy"
+        schedule.setEnabled(false) { located += 1; return found }
+        #expect(located == 1)
+        #expect(schedule.setEnabled(true) { located += 1; return found })
+        #expect(located == 2)
+        #expect(try #require(schedule.begin(now: now + 601)).executable == "/y/agy")
+    }
+
+    @Test func チェックを切り替える前に始めた取得の結果は捨てる() throws {
+        let schedule = ScheduleBox()
+        schedule.setEnabled(true) { "/x/agy" }
+        let first = try #require(schedule.begin(now: now))
+        // 取得の最中に外した
+        schedule.setEnabled(false) { "/x/agy" }
+        #expect(!schedule.finish(generation: first.generation))
+        #expect(schedule.begin(now: now + 10) == nil)
+        // 取得の最中に外して入れ直した: 結果は捨て，終わった後にすぐ取り直す
+        schedule.setEnabled(true) { "/x/agy" }
+        let second = try #require(schedule.begin(now: now + 20))
+        schedule.setEnabled(false) { "/x/agy" }
+        schedule.setEnabled(true) { "/x/agy" }
+        #expect(schedule.begin(now: now + 30) == nil)  // まだ動いている
+        #expect(!schedule.finish(generation: second.generation))
+        let third = try #require(schedule.begin(now: now + 31))
+        #expect(schedule.finish(generation: third.generation))
     }
 }

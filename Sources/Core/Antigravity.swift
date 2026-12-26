@@ -58,6 +58,8 @@ public enum AntigravityFailure: Error, Equatable, Sendable {
     case exitStatus(Int32)
     /// 出力を読めなかった（JSON でない，形が違う，status が SUCCESS でない）
     case unreadable
+    /// アプリの終了や「Ag」のチェックを外したことで止めた
+    case cancelled
 
     /// パネルに出す短い理由
     public var reason: String {
@@ -66,6 +68,7 @@ public enum AntigravityFailure: Error, Equatable, Sendable {
         case .timedOut: "時間切れ"
         case .exitStatus(let code): "終了コード \(code)"
         case .unreadable: "応答を読めませんでした（サインインや通信を確認してください）"
+        case .cancelled: "中止しました"
         }
     }
 }
@@ -107,7 +110,7 @@ public struct AntigravityStatus: Equatable, Sendable {
 
 /// Antigravity の使用率が高くなったことを知らせる通知1件．
 public struct AntigravityNotice: Equatable, Sendable {
-    /// 通知済みの記録のキーに使う名前（グループの名前．無ければ空文字）
+    /// 通知済みの記録のキー（`Antigravity.noticeKeys`．グループの名前，名前が無い・重なるときは並びの番号つき）
     public var key: String
     /// 通知の対象になった枠のリセット時刻（通知済みの記録に使う）
     public var resetsAt: Double
@@ -135,11 +138,15 @@ public enum Antigravity {
 
     /// agy を1回実行し，標準出力を返す．起動できない，時間切れ，終了コードが0でないときは失敗．
     /// 子のプロセスは自分のプロセスグループで動かし，時間切れのときはグループごと終わらせる（agy が起こした子も残さない）．
-    /// 標準入力は閉じ，標準エラーは捨てる（中身を読まない）．終わるまで戻らないため，メインスレッドの外で呼ぶ．
+    /// まず SIGTERM を送り，2秒で本体が終わらなければ SIGKILL を送る．本体が終わった後も，グループに残った子に SIGKILL を送る．
+    /// 本体は終わったことを確かめた後も，グループを終わらせるまで回収しない（その間にプロセスグループの番号が使い回されないため）．
+    /// 標準入力は /dev/null にし，標準エラーは捨てる（中身を読まない）．終わるまで戻らないため，メインスレッドの外で呼ぶ．
+    /// - Parameter process: 外から止めるための持ち手（アプリの終了，チェックを外したとき．`AntigravityProcess.cancel`）
     public static func run(
         executable: String, arguments: [String],
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        timeout: Double = Antigravity.timeout
+        timeout: Double = Antigravity.timeout,
+        process: AntigravityProcess = AntigravityProcess()
     ) -> Result<Data, AntigravityFailure> {
         let fileManager = FileManager.default
         // 標準出力は一時ファイルで受ける（パイプと違い，読み手が詰まって止まることがない）
@@ -180,34 +187,37 @@ public enum Antigravity {
             argv.forEach { free($0) }
             envp.forEach { free($0) }
         }
+        guard !process.isCancelled else { return .failure(.cancelled) }
         var spawned: pid_t = 0
         guard posix_spawn(&spawned, executable, &actions, &attributes, argv, envp) == 0 else {
             return .failure(.launchFailed)
         }
         let pid = spawned
+        // 起動の直前に止められていたら，すぐ終わらせる
+        process.attach(pid: pid, outputPath: outputPath)
 
-        // 終了を別のスレッドで待つ
-        let status = ExitStatus()
+        // 本体が終わるのを別のスレッドで待つ（回収はしない）
         let exited = DispatchSemaphore(value: 0)
         Thread {
-            var raw: Int32 = 0
-            while waitpid(pid, &raw, 0) == -1, errno == EINTR {}
-            status.set(raw)
+            var info = siginfo_t()
+            while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
             exited.signal()
         }.start()
 
-        if exited.wait(timeout: .now() + timeout) == .timedOut {
+        let timedOut = exited.wait(timeout: .now() + timeout) == .timedOut
+        if timedOut {
             // グループごと終わらせる．終わらなければ強制的に終わらせる
-            kill(-pid, SIGTERM)
+            process.signalGroup(SIGTERM)
             if exited.wait(timeout: .now() + 2) == .timedOut {
-                kill(-pid, SIGKILL)
+                process.signalGroup(SIGKILL)
                 exited.wait()
             }
             // 本体が先に終わっても，グループに残った子を終わらせる
-            kill(-pid, SIGKILL)
-            return .failure(.timedOut)
+            process.signalGroup(SIGKILL)
         }
-        let raw = status.value
+        let raw = process.reap()
+        if process.isCancelled { return .failure(.cancelled) }
+        if timedOut { return .failure(.timedOut) }
         // WIFEXITED と WEXITSTATUS（Swift から使えないマクロ）
         guard raw & 0x7f == 0 else { return .failure(.exitStatus(-1)) }
         let code = (raw >> 8) & 0xff
@@ -216,20 +226,16 @@ public enum Antigravity {
         return .success(data)
     }
 
-    private final class ExitStatus: @unchecked Sendable {
-        private let lock = NSLock()
-        private var raw: Int32 = 0
-        func set(_ value: Int32) { lock.withLock { raw = value } }
-        var value: Int32 { lock.withLock { raw } }
-    }
-
     /// 実行して読む．失敗の理由を返す．
     public static func fetch(
         executable: String, logFile: String,
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        timeout: Double = Antigravity.timeout
+        timeout: Double = Antigravity.timeout,
+        process: AntigravityProcess = AntigravityProcess()
     ) -> Result<[AntigravityWindow], AntigravityFailure> {
-        run(executable: executable, arguments: arguments(logFile: logFile), environment: environment, timeout: timeout)
+        run(
+            executable: executable, arguments: arguments(logFile: logFile), environment: environment,
+            timeout: timeout, process: process)
             .flatMap { data in parse(data).map { .success($0) } ?? .failure(.unreadable) }
     }
 
@@ -274,10 +280,15 @@ public enum Antigravity {
 
     // MARK: 契機
 
-    /// いま取得するべきか．前回の取得が無い（起動直後，チェックを入れた直後）か，前回の取得の開始から5分以上たっている．
+    /// 期限の判定に持たせる余裕（秒）．判定は1分ごとの刻みの中で行うため，刻みの処理が前より少し早く進んでも，
+    /// 5分の期限を1回分（1分）逃さないようにする
+    public static let dueTolerance: Double = 5
+
+    /// いま取得するべきか．前回の取得が無い（起動直後，チェックを入れた直後）か，
+    /// 前回の取得の開始から5分（の5秒前）以上たっている．
     public static func isDue(now: Double, lastStartedAt: Double?) -> Bool {
         guard let started = lastStartedAt else { return true }
-        return now - started >= minimumInterval
+        return now - started >= minimumInterval - dueTolerance
     }
 
     // MARK: コマンドの場所
@@ -358,27 +369,134 @@ public enum Antigravity {
 
     // MARK: 通知
 
+    /// 枠ごとの通知済みの記録のキー（`windows` と同じ並び）．グループの名前が1つの枠だけにあれば名前そのもの．
+    /// 名前が無い，空，ほかの枠と同じ（同じ名前のグループが2つある，1つのグループに週の枠が2つある）ときは，
+    /// 並びの番号を付けて `#2` や `Group A#1` のようにする（1から数える．キーが重なって枠を見落とさないため）．
+    public static func noticeKeys(_ state: AntigravityState?) -> [String] {
+        guard let windows = state?.windows else { return [] }
+        let names = windows.map { $0.groupName ?? "" }
+        var counts: [String: Int] = [:]
+        for name in names { counts[name, default: 0] += 1 }
+        return names.enumerated().map { index, name in
+            !name.isEmpty && counts[name] == 1 ? name : "\(name)#\(index + 1)"
+        }
+    }
+
     /// いま出すべき通知を返す．規則は Codex の週の枠と同じ（使用率80%以上で，同じ枠では1回だけ）．
-    /// 枠はグループごとに分け，グループの名前で通知済みの記録を持つ．リセット時刻が未定の枠は，
+    /// 枠ごとに判定し，通知済みの記録は `noticeKeys` のキーで持つ．リセット時刻が未定の枠は，
     /// 同じ枠かどうかを決められないため通知しない．
-    /// - Parameter notified: グループの名前ごとの，最後に通知した枠のリセット時刻
+    /// - Parameter notified: キーごとの，最後に通知した枠のリセット時刻
     public static func pendingNotices(
         state: AntigravityState?, now: Double, enabled: Bool, notified: [String: Double]
     ) -> [AntigravityNotice] {
         guard enabled, let state else { return [] }
-        var seen: Set<String> = []
-        return state.windows.compactMap { item in
-            let key = item.groupName ?? ""
-            guard seen.insert(key).inserted,
-                  let window = item.rateWindow,
+        return zip(state.windows, noticeKeys(state)).compactMap { item, key in
+            guard let window = item.rateWindow,
                   let used = LowNotice.usedIfDue(window, now: now, lastNotified: notified[key])
             else { return nil }
-            let group = item.groupName.map { "（\($0)）" } ?? ""
+            let group = item.groupName.flatMap { $0.isEmpty ? nil : "（\($0)）" } ?? ""
             let time = Display.remainingTimeText(resetsAt: window.resetsAt, now: now)
             return AntigravityNotice(
                 key: key, resetsAt: window.resetsAt,
                 title: "Antigravityの週枠\(group)の使用率が\(LowNotice.threshold)%を超えました",
                 body: "使用率 \(Display.percentText(used))．リセットまで \(time)")
         }
+    }
+}
+
+/// 動いている agy を外から止めるための持ち手．アプリの終了と「Ag」のチェックを外したときに使う．
+public final class AntigravityProcess: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pid: pid_t?
+    private var outputPath: String?
+    private var cancelled = false
+
+    public init() {}
+
+    /// 止められたか
+    public var isCancelled: Bool { lock.withLock { cancelled } }
+
+    /// 起動したプロセスを覚える．すでに止められていたら，すぐグループごと終わらせる．
+    func attach(pid: pid_t, outputPath: String) {
+        lock.withLock {
+            self.pid = pid
+            self.outputPath = outputPath
+            if cancelled { kill(-pid, SIGKILL) }
+        }
+    }
+
+    /// まだ回収していなければ，プロセスグループにシグナルを送る．
+    func signalGroup(_ signal: Int32) {
+        lock.withLock {
+            if let pid { kill(-pid, signal) }
+        }
+    }
+
+    /// 終わった本体を回収し，終了の状態（waitpid の値）を返す．回収した後はシグナルを送らない．
+    func reap() -> Int32 {
+        lock.withLock {
+            var raw: Int32 = 0
+            if let pid {
+                while waitpid(pid, &raw, 0) == -1, errno == EINTR {}
+            }
+            pid = nil
+            return raw
+        }
+    }
+
+    /// 止める．動いていれば待たずにプロセスグループへ SIGKILL を送り，一時的な出力ファイルを消す．
+    /// まだ起動していなければ，起動しないようにする．何度呼んでもよい．
+    public func cancel() {
+        lock.withLock {
+            cancelled = true
+            if let pid { kill(-pid, SIGKILL) }
+            if let outputPath { try? FileManager.default.removeItem(atPath: outputPath) }
+        }
+    }
+}
+
+/// いつ agy を動かすかの判定（仕様書 6.8 の契機）．App はこれを呼ぶだけにする．
+/// チェックの状態，動いている途中か，期限，agy の場所（探し直し），世代の番号（チェックを切り替える前に始めた取得の結果を捨てる）を持つ．
+public struct AntigravitySchedule: Equatable, Sendable {
+    /// 「Ag」にチェックが入っていて，取得を止めていないか
+    public private(set) var enabled = false
+    /// agy の場所．探すのは `setEnabled(true)` のときだけ
+    public private(set) var executable: String?
+    /// 取得の最中か（同時に2つ動かさない）
+    public private(set) var fetching = false
+    /// 前回の取得を始めた時刻（成功・失敗を問わない）
+    public private(set) var lastStartedAt: Double?
+    /// チェックを切り替えるたびに増やす
+    public private(set) var generation = 0
+
+    public init() {}
+
+    /// チェックの状態を設定する（起動時とチェックを切り替えたとき）．世代を進める．
+    /// 入れたときは agy を探し直し，期限を消して，次の判定ですぐ取るようにする．外したときは場所と期限を消す．
+    /// - Returns: agy が見つかったか（外したときは false）
+    @discardableResult
+    public mutating func setEnabled(_ enabled: Bool, locate: () -> String?) -> Bool {
+        self.enabled = enabled
+        generation += 1
+        lastStartedAt = nil
+        executable = enabled ? locate() : nil
+        return executable != nil
+    }
+
+    /// いま取得を始めるなら，始めたことにして agy の場所と世代を返す．始めないなら nil．
+    /// チェックが入っていて，agy が見つかっていて，取得の最中でなく，期限（`Antigravity.isDue`）を満たすときだけ始める．
+    public mutating func begin(now: Double) -> (executable: String, generation: Int)? {
+        guard enabled, !fetching, let executable,
+              Antigravity.isDue(now: now, lastStartedAt: lastStartedAt)
+        else { return nil }
+        fetching = true
+        lastStartedAt = now
+        return (executable, generation)
+    }
+
+    /// 取得が終わったことを記録する．結果を使ってよいか（始めたときと同じ世代で，チェックが入ったまま）を返す．
+    public mutating func finish(generation: Int) -> Bool {
+        fetching = false
+        return generation == self.generation && enabled
     }
 }

@@ -57,14 +57,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         isDirectory: true)
 
     // Antigravity の週の利用枠の取得（仕様書 6.8）
-    /// 取得の最中か（同時に2つの agy を動かさない）
-    private var antigravityFetching = false
-    /// 前回の取得を始めた時刻（成功・失敗を問わない）．チェックを入れ直したら消して，すぐ取る
-    private var lastAntigravityStartedAt: Double?
-    /// agy の場所．探すのは起動時とチェックを入れたときだけ
-    private var agyPath: String?
-    /// チェックを切り替えるたびに増やす．切り替える前に始めた取得の結果は使わない
-    private var antigravityGeneration = 0
+    /// いつ agy を動かすかの判定（チェック，取得の最中か，期限，agy の場所，世代の番号）．判定は Core に置く
+    private var antigravitySchedule = AntigravitySchedule()
+    /// 動いている agy の持ち手．アプリの終了とチェックを外したときに止める
+    private var antigravityProcess: AntigravityProcess?
     /// 環境変数 ZANRYO_DISABLE_ANTIGRAVITY=1 で Antigravity の取得と表示を止められる（検証用）．
     private let antigravityDisabled = Antigravity.isDisabled(environment: ProcessInfo.processInfo.environment)
 
@@ -127,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.selection = MenuBarSelection.load(from: settings)
         updateSelectionItems()
         restoreState()
-        if antigravityEnabled { startAntigravity() }
+        setAntigravityEnabled(antigravityEnabled)
         refresh()
         probeIfNeeded()
         fetchCodexIfNeeded()
@@ -258,43 +254,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 「Ag」にチェックが入っていて，取得を止めていないか．外れている間は agy を一度も動かさない
     private var antigravityEnabled: Bool { !antigravityDisabled && model.selection.contains(.antigravity) }
 
-    /// 取得を始める（起動時とチェックを入れたとき）．agy を探し直し，次の判定ですぐ取るようにする．
-    private func startAntigravity() {
-        agyPath = Antigravity.agyPath(
-            environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory(),
-            isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
-        model.antigravity = AntigravityStatus(executableMissing: agyPath == nil)
-        lastAntigravityStartedAt = nil
-    }
-
-    /// 取得をやめる（チェックを外したとき）．値を捨て，節と区画を出さない．
-    private func stopAntigravity() {
-        model.antigravity = nil
-        agyPath = nil
-        lastAntigravityStartedAt = nil
+    /// チェックの状態を判定に渡す（起動時とチェックを切り替えたとき）．入れたときは agy を探し直し，すぐ取るようにする．
+    /// 外したときは，動いている agy を待たずに終わらせ，値を捨てて，節と区画を出さない．
+    private func setAntigravityEnabled(_ enabled: Bool) {
+        let found = antigravitySchedule.setEnabled(enabled) {
+            Antigravity.agyPath(
+                environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory(),
+                isExecutable: { FileManager.default.isExecutableFile(atPath: $0) })
+        }
+        if enabled {
+            model.antigravity = AntigravityStatus(executableMissing: !found)
+        } else {
+            antigravityProcess?.cancel()
+            model.antigravity = nil
+        }
     }
 
     /// 契機（仕様書 6.8．起動時とチェックを入れたときに1回，その後は5分ごと）を満たしていれば，agy で週の使用率を取る．
-    /// 実行はメインスレッドの外で行い，30秒で打ち切る．記録は `--log-file` でデータの置き場所の1つのファイルに書かせる．
+    /// 判定は Core の `AntigravitySchedule` が行う．実行はメインスレッドの外で行い，30秒で打ち切る．
+    /// 記録は `--log-file` でデータの置き場所の1つのファイルに書かせる．
     private func fetchAntigravityIfNeeded() {
-        guard antigravityEnabled, !antigravityFetching, let executable = agyPath,
-              Antigravity.isDue(now: Date().timeIntervalSince1970, lastStartedAt: lastAntigravityStartedAt)
-        else { return }
-        antigravityFetching = true
-        lastAntigravityStartedAt = Date().timeIntervalSince1970
-        let generation = antigravityGeneration
+        guard let (executable, generation) = antigravitySchedule.begin(now: Date().timeIntervalSince1970) else { return }
         try? FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
         let logFile = dataDirectory.appendingPathComponent(Antigravity.logFileName).path
+        let process = AntigravityProcess()
+        antigravityProcess = process
         Task {
-            let result = await Self.background { Antigravity.fetch(executable: executable, logFile: logFile) }
-            antigravityFetching = false
+            let result = await Self.background {
+                Antigravity.fetch(executable: executable, logFile: logFile, process: process)
+            }
+            if antigravityProcess === process { antigravityProcess = nil }
             // 取得の間にチェックを切り替えていたら，結果を使わない（入れ直していれば，すぐ取り直す）
-            if generation == antigravityGeneration, antigravityEnabled {
+            if antigravitySchedule.finish(generation: generation) {
                 model.antigravity?.apply(result, at: Date().timeIntervalSince1970)
                 refresh()
             }
             fetchAntigravityIfNeeded()
         }
+    }
+
+    /// 終了するときは，動いている agy のプロセスグループを待たずに終わらせ，一時的な出力ファイルを消す．
+    func applicationWillTerminate(_ notification: Notification) {
+        antigravityProcess?.cancel()
     }
 
     /// 時間のかかる処理をメインスレッドの外で実行する．
@@ -364,14 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.selection.toggle(item)
         model.selection.save(to: settings)
         updateSelectionItems()
-        if item == .antigravity {
-            antigravityGeneration += 1
-            if antigravityEnabled {
-                startAntigravity()
-            } else {
-                stopAntigravity()
-            }
-        }
+        if item == .antigravity { setAntigravityEnabled(antigravityEnabled) }
         refresh()
         if item == .antigravity { fetchAntigravityIfNeeded() }
     }

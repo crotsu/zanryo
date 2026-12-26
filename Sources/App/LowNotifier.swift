@@ -10,7 +10,7 @@ final class LowNotifier: NSObject, UNUserNotificationCenterDelegate {
     private static func notifiedKey(_ kind: WindowKind) -> String { "notifiedResetsAt.\(kind.rawValue)" }
     /// Codex の枠の通知済みの記録．Claude Code の枠とは別のキーにする
     private static func codexNotifiedKey(_ kind: CodexWindowKind) -> String { "codexNotifiedResetsAt.\(kind.key)" }
-    /// Antigravity の週の枠の通知済みの記録．グループの名前ごとに別のキーにする
+    /// Antigravity の週の枠の通知済みの記録．枠ごとに別のキー（`Antigravity.noticeKeys`）にする
     private static func antigravityNotifiedKey(_ key: String) -> String { "antigravityNotifiedResetsAt.\(key)" }
 
     private let defaults = UserDefaults.standard
@@ -69,7 +69,7 @@ final class LowNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
 
         var antigravityNotified: [String: Double] = [:]
-        for key in Set((antigravity?.windows ?? []).map { $0.groupName ?? "" }) {
+        for key in Antigravity.noticeKeys(antigravity) {
             antigravityNotified[key] = defaults.object(forKey: Self.antigravityNotifiedKey(key)) as? Double
         }
         let antigravityPending = Antigravity.pendingNotices(
