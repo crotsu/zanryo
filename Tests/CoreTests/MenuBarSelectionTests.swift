@@ -195,13 +195,28 @@ import Testing
     }
 }
 
+/// UserDefaults の代わり（実物に書くと ~/Library/Preferences にファイルが残るため）．
+/// 値は UserDefaults と同じく，プロパティリストに書ける形に変換して持つ．
+final class FakeDefaults: MenuBarSelectionStore {
+    private var values: [String: Data] = [:]
+
+    func object(forKey defaultName: String) -> Any? {
+        values[defaultName].flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) }
+    }
+
+    func set(_ value: Any?, forKey defaultName: String) {
+        values[defaultName] = value.flatMap {
+            try? PropertyListSerialization.data(fromPropertyList: $0, format: .binary, options: 0)
+        }
+    }
+
+    func stringArray(forKey defaultName: String) -> [String]? { object(forKey: defaultName) as? [String] }
+}
+
 /// チェックリストの保存と読み戻し．
 @Suite struct MenuBarSelectionStorageTests {
-    func withDefaults(_ body: (UserDefaults) throws -> Void) rethrows {
-        let suite = "zanryo-test-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        try body(defaults)
+    func withDefaults(_ body: (FakeDefaults) throws -> Void) rethrows {
+        try body(FakeDefaults())
     }
 
     @Test func 初めての起動では全部入り() {

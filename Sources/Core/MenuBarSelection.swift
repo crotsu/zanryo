@@ -60,11 +60,19 @@ public struct MenuBarSelection: Equatable, Sendable {
         MenuBarItem.allCases.filter { !shown.contains($0) }.map(\.rawValue)
     }
 
-    public static func load(from defaults: UserDefaults) -> MenuBarSelection {
+    public static func load(from defaults: some MenuBarSelectionStore) -> MenuBarSelection {
         MenuBarSelection(hidden: defaults.object(forKey: defaultsKey))
     }
 
-    public func save(to defaults: UserDefaults) {
+    public func save(to defaults: some MenuBarSelectionStore) {
         defaults.set(hiddenNames, forKey: Self.defaultsKey)
     }
 }
+
+/// チェックリストの保存先（UserDefaults）．テストでは UserDefaults の実物に書かないよう，辞書で代える．
+public protocol MenuBarSelectionStore {
+    func object(forKey defaultName: String) -> Any?
+    func set(_ value: Any?, forKey defaultName: String)
+}
+
+extension UserDefaults: MenuBarSelectionStore {}
