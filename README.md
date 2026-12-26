@@ -13,7 +13,7 @@ Claude Code と Codex の利用枠を，どれだけ使ったかをいつでも�
 ## 注意
 
 - 非公式のツールである．Anthropic，OpenAI，Google のどれとも関係がなく，各社が提供や保証をしているものではない．
-- 公開資料に載っていない項目に頼っている部分がある．特に，非対話モードでの利用を反映するための問い合わせは，Claude Code の出力の `unifiedWindows` という，公式ドキュメントに記載が見当たらない項目を読んでいる（「問い合わせ」）．Fable の利用枠も，同じ出力の `usageScopes` という公開資料に載っていない項目から読んでいる（「Fable の利用枠」）．Codex の利用枠の取得に使う `account/rateLimits/read` は Codex のリポジトリの文書に記載があるが，これも変わりうる．Claude Code や Codex CLI の更新で，一部または全部が動かなくなることがある．
+- 公開資料に載っていない項目に頼っている部分がある．特に，非対話モードでの利用を反映するための問い合わせは，Claude Code の出力の `unifiedWindows` という，公式ドキュメントに記載が見当たらない項目を読んでいる（「問い合わせ」）．Fable の利用枠も，同じ出力の `usageScopes` という公開資料に載っていない項目から読んでいる（「Fable の利用枠」）．Codex の利用枠の取得に使う `account/rateLimits/read` は Codex のリポジトリの文書に記載があるが，これも変わりうる．Antigravity の週の枠は，Antigravity CLI の `agy usage --json` の出力の形に頼っている．Claude Code，Codex CLI，Antigravity CLI の更新で，一部または全部が動かなくなることがある．
 - 配布用の署名と公証はしていない．ビルド済みのアプリは配っていないので，各自がソースからビルドして使う．
 
 ## 機能

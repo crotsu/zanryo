@@ -542,6 +542,24 @@ enum AgySample {
         #expect((try? FileManager.default.contentsOfDirectory(atPath: tmp(dir).path))?.isEmpty == true)
     }
 
+    @Test func 止まったagyにも打ち切りのSIGTERMが届く() throws {
+        let dir = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let marker = dir.appendingPathComponent("term").path
+        // TERM を受けたら印を書いて終わる．自分で止まり，SIGCONT が来るまで TERM を処理できない
+        let agy = try script(dir, """
+            trap 'echo term > "\(marker)"; exit 0' TERM
+            kill -STOP $$
+            while true; do sleep 1; done
+            """)
+        let started = Date()
+        #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 1, temporaryDirectory: tmp(dir))
+            == .failure(.timedOut))
+        // SIGCONT で再開して SIGTERM を受けた（2秒後の SIGKILL を待たずに戻る）
+        #expect(FileManager.default.fileExists(atPath: marker))
+        #expect(Date().timeIntervalSince(started) < 2.9)
+    }
+
     @Test(arguments: ["STOP", "TSTP", "TTIN"])
     func 止まったagyでも止めると待たずに終わる(signal: String) throws {
         let dir = try makeDirectory()
