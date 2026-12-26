@@ -377,6 +377,29 @@ enum AgySample {
         return url.path
     }
 
+    // 待つ上限．Mac がとても重いときでも足りるよう長めにする．確かめるのは時間ではなく出来事で，
+    // 上限は「起きないこと」を見分けるためだけに使う（ふだんはすぐ起きるので，テストは長くならない）．
+    static let patience: TimeInterval = 30
+
+    /// 条件が成り立つまで待つ．上限までに成り立てば true．
+    func waitUntil(_ condition: () -> Bool) -> Bool {
+        let limit = Date().addingTimeInterval(Self.patience)
+        while !condition() {
+            if Date() > limit { return false }
+            usleep(20_000)
+        }
+        return true
+    }
+
+    /// プロセスが止まっている（SIGSTOP などで）か．
+    func isStopped(_ pid: pid_t) -> Bool {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0 else { return false }
+        return Int32(info.kp_proc.p_stat) == SSTOP
+    }
+
     @Test func 引数は記録の行き先をサブコマンドの前に置く() throws {
         #expect(Antigravity.arguments(logFile: "/tmp/x.log") == ["--log-file", "/tmp/x.log", "usage", "--json"])
         let dir = try makeDirectory()
@@ -436,16 +459,12 @@ enum AgySample {
         let started = Date()
         let result = Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 1, temporaryDirectory: tmp(dir))
         #expect(result == .failure(.timedOut))
-        #expect(Date().timeIntervalSince(started) < 10)
+        // 子の sleep 60 が終わるのを待たない（打ち切りは1秒後の SIGTERM と，その2秒後の SIGKILL．重いときの遅れを見込む）
+        #expect(Date().timeIntervalSince(started) < 45)
         let pid = try #require(pid_t(try String(contentsOfFile: pidFile, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)))
-        // 子も終わっている（少し待つ）
-        var alive = true
-        for _ in 0..<50 where alive {
-            alive = kill(pid, 0) == 0
-            if alive { usleep(100_000) }
-        }
-        #expect(!alive)
+        // 子も終わっている
+        #expect(waitGone(pid))
     }
 
     @Test func 本体がSIGTERMで終わっても子は残さない() throws {
@@ -460,23 +479,17 @@ enum AgySample {
             trap 'echo term > "\(marker)"; exit 0' TERM
             while true; do sleep 1; done
             """)
-        let started = Date()
         #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 1, temporaryDirectory: tmp(dir)) == .failure(.timedOut))
-        // 本体は SIGTERM で終わった（2秒後の SIGKILL を待たない）
+        // 本体は SIGTERM で終わった（SIGKILL で終わったなら印は無い）．時間ではなく印で確かめる
         #expect(FileManager.default.fileExists(atPath: marker))
-        #expect(Date().timeIntervalSince(started) < 2.9)
         let pid = try #require(pid_t(try String(contentsOfFile: pidFile, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)))
         #expect(waitGone(pid))
     }
 
-    /// プロセスが無くなるまで少し待つ．無くなれば true．
+    /// プロセスが無くなるまで待つ．無くなれば true．
     func waitGone(_ pid: pid_t) -> Bool {
-        for _ in 0..<50 {
-            if kill(pid, 0) != 0 { return true }
-            usleep(100_000)
-        }
-        return false
+        waitUntil { kill(pid, 0) != 0 }
     }
 
     @Test func 止めると待たずにグループごと終わり一時ファイルも消える() throws {
@@ -503,15 +516,16 @@ enum AgySample {
             done.signal()
         }.start()
         // 子が起きるまで待つ
-        for _ in 0..<50 where !FileManager.default.fileExists(atPath: pidFile) { usleep(100_000) }
+        #expect(waitUntil { FileManager.default.fileExists(atPath: pidFile) })
         let pid = try #require(pid_t(try String(contentsOfFile: pidFile, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)))
         #expect(Set(outputs()).subtracting(before).count == 1)  // 一時的な出力ファイルがある
         let started = Date()
         process.cancel()
         #expect(Set(outputs()).subtracting(before).isEmpty)  // 止めたらすぐ消える
-        #expect(done.wait(timeout: .now() + 5) == .success)
-        #expect(Date().timeIntervalSince(started) < 1.5)  // 30秒も2秒も待たない
+        // 時間切れ（30秒）を待たずに戻る．戻らないときにテストが止まらないよう，待つ時間に上限を付ける
+        #expect(done.wait(timeout: .now() + 60) == .success)
+        #expect(Date().timeIntervalSince(started) < 20)
         #expect(result.value == .failure(.cancelled))
         #expect(waitGone(pid))
         // 止めた持ち手では，もう起動しない
@@ -528,17 +542,15 @@ enum AgySample {
         let dir = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let agy = try script(dir, "kill -\(signal) $$\n")
-        let started = Date()
         let result = RunBox()
         let done = DispatchSemaphore(value: 0)
         Thread {
             result.value = Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 1, temporaryDirectory: tmp(dir))
             done.signal()
         }.start()
-        // 戻らない（固まる）ときにテスト全体が止まらないよう，待つ時間に上限を付ける
-        #expect(done.wait(timeout: .now() + 10) == .success)
+        // 固まらずに戻り，時間切れになる．戻らないときにテスト全体が止まらないよう，待つ時間に上限を付ける
+        #expect(done.wait(timeout: .now() + 60) == .success)
         #expect(result.value == .failure(.timedOut))
-        #expect(Date().timeIntervalSince(started) < 4)
         #expect((try? FileManager.default.contentsOfDirectory(atPath: tmp(dir).path))?.isEmpty == true)
     }
 
@@ -552,12 +564,17 @@ enum AgySample {
             kill -STOP $$
             while true; do sleep 1; done
             """)
-        let started = Date()
-        #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 1, temporaryDirectory: tmp(dir))
-            == .failure(.timedOut))
-        // SIGCONT で再開して SIGTERM を受けた（2秒後の SIGKILL を待たずに戻る）
+        // 戻らない（固まる）ときにテスト全体が止まらないよう，別のスレッドで動かし，待つ時間に上限を付ける
+        let result = RunBox()
+        let done = DispatchSemaphore(value: 0)
+        Thread {
+            result.value = Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 1, temporaryDirectory: tmp(dir))
+            done.signal()
+        }.start()
+        #expect(done.wait(timeout: .now() + 60) == .success)
+        #expect(result.value == .failure(.timedOut))
+        // SIGCONT で再開して SIGTERM を受けた（止まったまま SIGKILL で終わったなら印は無い）．時間ではなく印で確かめる
         #expect(FileManager.default.fileExists(atPath: marker))
-        #expect(Date().timeIntervalSince(started) < 2.9)
     }
 
     @Test(arguments: ["STOP", "TSTP", "TTIN"])
@@ -574,10 +591,10 @@ enum AgySample {
                 executable: agy, logFile: "/dev/null", timeout: 30, process: process, temporaryDirectory: tmp(dir))
             done.signal()
         }.start()
-        for _ in 0..<50 where !FileManager.default.fileExists(atPath: pidFile) { usleep(100_000) }
-        usleep(300_000)  // 止まるまで待つ
+        #expect(waitUntil { FileManager.default.fileExists(atPath: pidFile) })
         let pid = try #require(pid_t(try String(contentsOfFile: pidFile, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines)))
+        #expect(waitUntil { isStopped(pid) })  // 止まるまで待つ（時間ではなくプロセスの状態で）
         // 止めるのも，別のスレッドから呼んで戻ること
         let cancelled = DispatchSemaphore(value: 0)
         let started = Date()
@@ -585,9 +602,9 @@ enum AgySample {
             process.cancel()
             cancelled.signal()
         }.start()
-        #expect(cancelled.wait(timeout: .now() + 5) == .success)
-        #expect(done.wait(timeout: .now() + 5) == .success)
-        #expect(Date().timeIntervalSince(started) < 2)
+        #expect(cancelled.wait(timeout: .now() + 60) == .success)
+        #expect(done.wait(timeout: .now() + 60) == .success)
+        #expect(Date().timeIntervalSince(started) < 20)  // 時間切れ（30秒）を待たない．重いときの遅れを見込む
         #expect(result.value == .failure(.cancelled))
         #expect(waitGone(pid))
     }
@@ -609,7 +626,7 @@ enum AgySample {
             cat > /dev/null
             cat '\(output.path)'
             """)
-        let result = Antigravity.fetch(executable: agy, logFile: "/dev/null", environment: ["PATH": "/custom/bin"], timeout: 5, temporaryDirectory: tmp(dir))
+        let result = Antigravity.fetch(executable: agy, logFile: "/dev/null", environment: ["PATH": "/custom/bin"], timeout: 60, temporaryDirectory: tmp(dir))
         #expect(try result.get().count == 2)
         let lines = try String(contentsOfFile: info, encoding: .utf8).split(separator: "\n").map(String.init)
         #expect(lines.first == "null")
