@@ -61,6 +61,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var antigravitySchedule = AntigravitySchedule()
     /// 動いている agy の持ち手．アプリの終了とチェックを外したときに止める
     private var antigravityProcess: AntigravityProcess?
+    /// SIGTERM，SIGINT，SIGHUP を受けるもの．AppKit はこれらのシグナルで終わるときに applicationWillTerminate を呼ばないため，
+    /// 受けたら NSApp.terminate を呼び，同じ後始末（agy を止める）を通す
+    private var signalSources: [DispatchSourceSignal] = []
     /// 環境変数 ZANRYO_DISABLE_ANTIGRAVITY=1 で Antigravity の取得と表示を止められる（検証用）．
     private let antigravityDisabled = Antigravity.isDisabled(environment: ProcessInfo.processInfo.environment)
 
@@ -83,6 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        handleTerminationSignals()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         // ⌘ドラッグで動かした位置を macOS が記憶できるよう，名前を固定する
         statusItem.autosaveName = "zanryo"
@@ -296,6 +300,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 終了するときは，動いている agy のプロセスグループを待たずに終わらせ，一時的な出力ファイルを消す．
     func applicationWillTerminate(_ notification: Notification) {
         antigravityProcess?.cancel()
+    }
+
+    /// SIGTERM（`pkill -x zanryo` など），SIGINT，SIGHUP を受けたら，agy を止めてから NSApp.terminate で終わる．
+    /// シグナルの既定の動作（すぐ終わる）は止め，メインキューで受ける．
+    private func handleTerminationSignals() {
+        for signalNumber in [SIGTERM, SIGINT, SIGHUP] {
+            signal(signalNumber, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: .main)
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    // メニューを開いている間などに terminate がすぐ進まなくても，agy は先に止める
+                    self?.antigravityProcess?.cancel()
+                    NSApp.terminate(nil)
+                }
+            }
+            source.resume()
+            signalSources.append(source)
+        }
     }
 
     /// 時間のかかる処理をメインスレッドの外で実行する．

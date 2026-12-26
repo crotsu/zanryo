@@ -146,12 +146,12 @@ public enum Antigravity {
         executable: String, arguments: [String],
         environment: [String: String] = ProcessInfo.processInfo.environment,
         timeout: Double = Antigravity.timeout,
-        process: AntigravityProcess = AntigravityProcess()
+        process: AntigravityProcess = AntigravityProcess(),
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory
     ) -> Result<Data, AntigravityFailure> {
         let fileManager = FileManager.default
         // 標準出力は一時ファイルで受ける（パイプと違い，読み手が詰まって止まることがない）
-        let outputPath = fileManager.temporaryDirectory
-            .appendingPathComponent("zanryo-agy-\(UUID().uuidString).out").path
+        let outputPath = temporaryDirectory.appendingPathComponent(outputFileName()).path
         defer { try? fileManager.removeItem(atPath: outputPath) }
 
         var env = environment
@@ -164,7 +164,7 @@ public enum Antigravity {
         posix_spawn_file_actions_addopen(&actions, 1, outputPath, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
         posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
         // 作業ディレクトリの設定を拾わないよう，一時ディレクトリで動かす
-        posix_spawn_file_actions_addchdir_np(&actions, fileManager.temporaryDirectory.path)
+        posix_spawn_file_actions_addchdir_np(&actions, temporaryDirectory.path)
 
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
@@ -196,18 +196,21 @@ public enum Antigravity {
         // 起動の直前に止められていたら，すぐ終わらせる
         process.attach(pid: pid, outputPath: outputPath)
 
-        // 本体が終わるのを別のスレッドで待つ（回収はしない）
+        // 本体が終わるのを別のスレッドで待つ（回収はしない）．macOS の waitid は，WEXITED だけを指定しても
+        // 子が止まった（SIGSTOP，SIGTSTP，SIGTTIN など）ときにも戻るため，止まっただけでは終わったとみなさない．
+        // WNOWAIT では同じ状態が何度でも返るので，WNOHANG で確かめて，間を空けて確かめ直す
         let exited = DispatchSemaphore(value: 0)
         Thread {
-            var info = siginfo_t()
-            while waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) == -1, errno == EINTR {}
+            while !hasExited(pid) { usleep(exitPollInterval) }
             exited.signal()
         }.start()
 
         let timedOut = exited.wait(timeout: .now() + timeout) == .timedOut
         if timedOut {
-            // グループごと終わらせる．終わらなければ強制的に終わらせる
+            // グループごと終わらせる．止まっているプロセスにも SIGTERM が届くよう，SIGCONT も送る．
+            // 終わらなければ強制的に終わらせる（SIGKILL は止まっているプロセスにも効く）
             process.signalGroup(SIGTERM)
+            process.signalGroup(SIGCONT)
             if exited.wait(timeout: .now() + 2) == .timedOut {
                 process.signalGroup(SIGKILL)
                 exited.wait()
@@ -226,16 +229,37 @@ public enum Antigravity {
         return .success(data)
     }
 
+    /// 終わりを確かめ直す間隔（マイクロ秒）
+    static let exitPollInterval: useconds_t = 20_000
+
+    /// 一時的な出力ファイルの名前（`zanryo-agy-` で始まる）
+    static func outputFileName() -> String { "zanryo-agy-\(UUID().uuidString).out" }
+
+    /// 子のプロセス（回収していないもの）が終わったか．終了（exit），シグナルによる終了，コアダンプのときだけ true．
+    /// 止まった，再開したときは false．回収はしない（WNOWAIT），待ちもしない（WNOHANG）．
+    static func hasExited(_ pid: pid_t) -> Bool {
+        var info = siginfo_t()
+        while true {
+            if waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT | WNOHANG) == 0 { break }
+            if errno == EINTR { continue }
+            // 待てる子がもう無い（ECHILD など）．終わったものとして扱う
+            return true
+        }
+        guard info.si_pid == pid else { return false }  // まだ状態が変わっていない
+        return [CLD_EXITED, CLD_KILLED, CLD_DUMPED].contains(info.si_code)
+    }
+
     /// 実行して読む．失敗の理由を返す．
     public static func fetch(
         executable: String, logFile: String,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         timeout: Double = Antigravity.timeout,
-        process: AntigravityProcess = AntigravityProcess()
+        process: AntigravityProcess = AntigravityProcess(),
+        temporaryDirectory: URL = FileManager.default.temporaryDirectory
     ) -> Result<[AntigravityWindow], AntigravityFailure> {
         run(
             executable: executable, arguments: arguments(logFile: logFile), environment: environment,
-            timeout: timeout, process: process)
+            timeout: timeout, process: process, temporaryDirectory: temporaryDirectory)
             .flatMap { data in parse(data).map { .success($0) } ?? .failure(.unreadable) }
     }
 

@@ -363,6 +363,13 @@ enum AgySample {
         return dir
     }
 
+    /// テストごとの一時フォルダ（アプリが本番で使う一時フォルダの代わり．同時に動かしても互いに影響しない）
+    func tmp(_ dir: URL) -> URL {
+        let url = dir.appendingPathComponent("tmp", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
     func script(_ dir: URL, _ body: String) throws -> String {
         let url = dir.appendingPathComponent("agy")
         try ("#!/bin/sh\n" + body).write(to: url, atomically: true, encoding: .utf8)
@@ -384,7 +391,7 @@ enum AgySample {
             cat '\(output.path)'
             """)
         let logFile = dir.appendingPathComponent("agy.log").path
-        let result = Antigravity.fetch(executable: agy, logFile: logFile)
+        let result = Antigravity.fetch(executable: agy, logFile: logFile, temporaryDirectory: tmp(dir))
         #expect(try result.get().count == 2)
         let args = try String(contentsOfFile: argsFile, encoding: .utf8)
         #expect(args == "--log-file\n\(logFile)\nusage\n--json\n")
@@ -396,22 +403,22 @@ enum AgySample {
         let output = dir.appendingPathComponent("output.json")
         try AgySample.normal.write(to: output)
         let agy = try script(dir, "cat '\(output.path)'\nexit 3\n")
-        #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null") == .failure(.exitStatus(3)))
+        #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null", temporaryDirectory: tmp(dir)) == .failure(.exitStatus(3)))
     }
 
     @Test func 読めない出力は失敗() throws {
         let dir = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let agy = try script(dir, "echo 'Not signed in'\n")
-        #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null") == .failure(.unreadable))
+        #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null", temporaryDirectory: tmp(dir)) == .failure(.unreadable))
         let notSuccess = try script(dir, #"echo '{"status":"ERROR","command":{"data":{"groups":[]}}}'"# + "\n")
-        #expect(Antigravity.fetch(executable: notSuccess, logFile: "/dev/null") == .failure(.unreadable))
+        #expect(Antigravity.fetch(executable: notSuccess, logFile: "/dev/null", temporaryDirectory: tmp(dir)) == .failure(.unreadable))
     }
 
     @Test func 起動できなければ失敗() throws {
         let dir = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        #expect(Antigravity.fetch(executable: dir.appendingPathComponent("missing").path, logFile: "/dev/null")
+        #expect(Antigravity.fetch(executable: dir.appendingPathComponent("missing").path, logFile: "/dev/null", temporaryDirectory: tmp(dir))
             == .failure(.launchFailed))
     }
 
@@ -427,7 +434,7 @@ enum AgySample {
             while true; do sleep 1; done
             """)
         let started = Date()
-        let result = Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 1)
+        let result = Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 1, temporaryDirectory: tmp(dir))
         #expect(result == .failure(.timedOut))
         #expect(Date().timeIntervalSince(started) < 10)
         let pid = try #require(pid_t(try String(contentsOfFile: pidFile, encoding: .utf8)
@@ -454,7 +461,7 @@ enum AgySample {
             while true; do sleep 1; done
             """)
         let started = Date()
-        #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 1) == .failure(.timedOut))
+        #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 1, temporaryDirectory: tmp(dir)) == .failure(.timedOut))
         // 本体は SIGTERM で終わった（2秒後の SIGKILL を待たない）
         #expect(FileManager.default.fileExists(atPath: marker))
         #expect(Date().timeIntervalSince(started) < 2.9)
@@ -485,14 +492,14 @@ enum AgySample {
             """)
         let process = AntigravityProcess()
         let outputs = { () -> [String] in
-            ((try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+            ((try? FileManager.default.contentsOfDirectory(atPath: tmp(dir).path)) ?? [])
                 .filter { $0.hasPrefix("zanryo-agy-") }
         }
         let before = Set(outputs())
         let done = DispatchSemaphore(value: 0)
         let result = ResultBox()
         Thread {
-            result.value = Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 30, process: process)
+            result.value = Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 30, process: process, temporaryDirectory: tmp(dir))
             done.signal()
         }.start()
         // 子が起きるまで待つ
@@ -508,11 +515,66 @@ enum AgySample {
         #expect(result.value == .failure(.cancelled))
         #expect(waitGone(pid))
         // 止めた持ち手では，もう起動しない
-        #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null", process: process) == .failure(.cancelled))
+        #expect(Antigravity.fetch(executable: agy, logFile: "/dev/null", process: process, temporaryDirectory: tmp(dir)) == .failure(.cancelled))
         process.cancel()  // 何度呼んでもよい
     }
 
     final class ResultBox: @unchecked Sendable {
+        var value: Result<[AntigravityWindow], AntigravityFailure>?
+    }
+
+    @Test(arguments: ["STOP", "TSTP", "TTIN"])
+    func 止まったagyでも時間切れで打ち切る(signal: String) throws {
+        let dir = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let agy = try script(dir, "kill -\(signal) $$\n")
+        let started = Date()
+        let result = RunBox()
+        let done = DispatchSemaphore(value: 0)
+        Thread {
+            result.value = Antigravity.fetch(executable: agy, logFile: "/dev/null", timeout: 1, temporaryDirectory: tmp(dir))
+            done.signal()
+        }.start()
+        // 戻らない（固まる）ときにテスト全体が止まらないよう，待つ時間に上限を付ける
+        #expect(done.wait(timeout: .now() + 10) == .success)
+        #expect(result.value == .failure(.timedOut))
+        #expect(Date().timeIntervalSince(started) < 4)
+        #expect((try? FileManager.default.contentsOfDirectory(atPath: tmp(dir).path))?.isEmpty == true)
+    }
+
+    @Test(arguments: ["STOP", "TSTP", "TTIN"])
+    func 止まったagyでも止めると待たずに終わる(signal: String) throws {
+        let dir = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pidFile = dir.appendingPathComponent("agy.pid").path
+        let agy = try script(dir, "echo $$ > '\(pidFile)'\nkill -\(signal) $$\n")
+        let process = AntigravityProcess()
+        let result = RunBox()
+        let done = DispatchSemaphore(value: 0)
+        Thread {
+            result.value = Antigravity.fetch(
+                executable: agy, logFile: "/dev/null", timeout: 30, process: process, temporaryDirectory: tmp(dir))
+            done.signal()
+        }.start()
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: pidFile) { usleep(100_000) }
+        usleep(300_000)  // 止まるまで待つ
+        let pid = try #require(pid_t(try String(contentsOfFile: pidFile, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)))
+        // 止めるのも，別のスレッドから呼んで戻ること
+        let cancelled = DispatchSemaphore(value: 0)
+        let started = Date()
+        Thread {
+            process.cancel()
+            cancelled.signal()
+        }.start()
+        #expect(cancelled.wait(timeout: .now() + 5) == .success)
+        #expect(done.wait(timeout: .now() + 5) == .success)
+        #expect(Date().timeIntervalSince(started) < 2)
+        #expect(result.value == .failure(.cancelled))
+        #expect(waitGone(pid))
+    }
+
+    final class RunBox: @unchecked Sendable {
         var value: Result<[AntigravityWindow], AntigravityFailure>?
     }
 
@@ -529,7 +591,7 @@ enum AgySample {
             cat > /dev/null
             cat '\(output.path)'
             """)
-        let result = Antigravity.fetch(executable: agy, logFile: "/dev/null", environment: ["PATH": "/custom/bin"], timeout: 5)
+        let result = Antigravity.fetch(executable: agy, logFile: "/dev/null", environment: ["PATH": "/custom/bin"], timeout: 5, temporaryDirectory: tmp(dir))
         #expect(try result.get().count == 2)
         let lines = try String(contentsOfFile: info, encoding: .utf8).split(separator: "\n").map(String.init)
         #expect(lines.first == "null")
