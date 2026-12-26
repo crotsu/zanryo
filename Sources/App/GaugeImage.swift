@@ -29,7 +29,7 @@ enum GaugeImage {
     static let height: CGFloat = 16
     /// 区画の間の隙間
     static let gap: CGFloat = 3
-    /// 区画のまとまり（Claude Code と Codex）の間の隙間．区画の間より少し広くして，別のものだと分かるようにする
+    /// 区画のまとまり（Claude Code，Codex，Antigravity）の間の隙間．区画の間より少し広くして，別のものだと分かるようにする
     static let groupGap: CGFloat = 7
     /// 区画の左右の余白
     static let padding: CGFloat = 3
@@ -92,9 +92,11 @@ enum GaugeImage {
 
     /// 画像を作る．
     /// - Parameters:
-    ///   - content: 出す区画のまとまり（Claude Code の区画，Codex の区画．空のまとまりは詰める）と読み上げの文字列
+    ///   - content: 出す区画のまとまり（Claude Code の区画，Codex の区画，Antigravity の区画．空のまとまりは詰める）と読み上げの文字列
     ///   - dark: メニューバーが暗い外観か（文字が白になる外観か）
     static func make(_ content: Display.MenuBarContent, dark: Bool) -> NSImage {
+        // 出す区画が1つも無いときは，項目が消えたり押せなくなったりしないよう，ゲージの記号を1つ出す
+        if content.showsMarker { return marker(accessibilityText: content.accessibilityText) }
         let groups = content.groups
         let items = layout(groups: groups)
         let total = totalWidth(groups: groups)
@@ -116,6 +118,31 @@ enum GaugeImage {
         // 色をそのまま出す（テンプレート画像にすると単色になる）
         image.isTemplate = false
         image.accessibilityDescription = content.accessibilityText
+        return image
+    }
+
+    /// 目印（SF Symbols のゲージの記号）．大きさは Core の `Display.markerSize`．メニューバーの文字の色に合わせるテンプレート画像にする．
+    static func marker(accessibilityText: String) -> NSImage {
+        let side = CGFloat(Display.markerSize)
+        let configuration = NSImage.SymbolConfiguration(pointSize: fontSize + 3, weight: .medium)
+        let symbol = NSImage(systemSymbolName: "gauge.with.dots.needle.33percent", accessibilityDescription: nil)?
+            .withSymbolConfiguration(configuration)
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            if let symbol {
+                let size = symbol.size
+                symbol.draw(in: NSRect(
+                    x: rect.midX - size.width / 2, y: rect.midY - size.height / 2,
+                    width: size.width, height: size.height))
+            } else {
+                // 記号が使えない環境では，短い文字で代える
+                let text = NSAttributedString(string: "残", attributes: attributes)
+                let size = text.size()
+                text.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2))
+            }
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = accessibilityText
         return image
     }
 

@@ -10,6 +10,8 @@ final class LowNotifier: NSObject, UNUserNotificationCenterDelegate {
     private static func notifiedKey(_ kind: WindowKind) -> String { "notifiedResetsAt.\(kind.rawValue)" }
     /// Codex の枠の通知済みの記録．Claude Code の枠とは別のキーにする
     private static func codexNotifiedKey(_ kind: CodexWindowKind) -> String { "codexNotifiedResetsAt.\(kind.key)" }
+    /// Antigravity の週の枠の通知済みの記録．枠ごとに別のキー（`Antigravity.noticeKeys`）にする
+    private static func antigravityNotifiedKey(_ key: String) -> String { "antigravityNotifiedResetsAt.\(key)" }
 
     private let defaults = UserDefaults.standard
     /// 通知の送り先．nil のときは許可を求めず，送信もしない．
@@ -42,7 +44,7 @@ final class LowNotifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     /// 出すべき通知があれば送る．許可されていない場合は何もしない．
-    func check(state: UsageState, codex: CodexState?, now: Double) {
+    func check(state: UsageState, codex: CodexState?, antigravity: AntigravityState?, now: Double) {
         guard center != nil else { return }
         var notified: [WindowKind: Double] = [:]
         for kind in WindowKind.allCases {
@@ -64,6 +66,18 @@ final class LowNotifier: NSObject, UNUserNotificationCenterDelegate {
             send(
                 identifier: "low.codex.\(notice.kind.key)", title: notice.title, body: notice.body,
                 resetsAt: notice.resetsAt, notifiedKey: Self.codexNotifiedKey(notice.kind))
+        }
+
+        var antigravityNotified: [String: Double] = [:]
+        for key in Antigravity.noticeKeys(antigravity) {
+            antigravityNotified[key] = defaults.object(forKey: Self.antigravityNotifiedKey(key)) as? Double
+        }
+        let antigravityPending = Antigravity.pendingNotices(
+            state: antigravity, now: now, enabled: isEnabled, notified: antigravityNotified)
+        for notice in antigravityPending {
+            send(
+                identifier: "low.antigravity.\(notice.key)", title: notice.title, body: notice.body,
+                resetsAt: notice.resetsAt, notifiedKey: Self.antigravityNotifiedKey(notice.key))
         }
     }
 
